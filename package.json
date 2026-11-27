@@ -1,0 +1,33 @@
+{
+  "name": "agent-board",
+  "version": "0.1.0",
+  "description": "Local-first approval outbox, work tracker, and alert feed for coding agents, built on Vercel Board, Vercel UI SDK, and WebMCP.",
+  "type": "module",
+  "license": "MIT",
+  "bin": {
+    "board": "./bin/board"
+  },
+  "scripts": {
+    "dev": "vite --config ui/vite.config.ts",
+    "build": "vite build --config ui/vite.config.ts",
+    "typecheck": "tsc -p ui/tsconfig.json",
+    "server": "node --no-warnings ui/server.mjs",
+    "test": "node --no-warnings bin/board selftest"
+  },
+  "dependencies": {
+    "@ui-sdk/core": "0.1.0-beta.17",
+    "@ui-sdk/react": "0.1.0-beta.17",
+    "@vercel/board": "^0.56.1",
+    "marked": "^15.0.0",
+    "react": "^19.0.0",
+    "react-dom": "^19.0.0"
+  },
+  "devDependencies": {
+    "@types/node": "^22.0.0",
+    "@types/react": "^19.0.0",
+    "@types/react-dom": "^19.0.0",
+    "@vitejs/plugin-react": "^4.3.4",
+    "typescript": "^5.8.0",
+    "vite": "^6.0.0"
+  }
+}

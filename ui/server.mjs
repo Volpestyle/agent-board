@@ -1,0 +1,290 @@
+#!/usr/bin/env -S node --no-warnings
+import { createHash } from 'node:crypto'
+import { execFileSync } from 'node:child_process'
+import { existsSync, readFileSync, statSync } from 'node:fs'
+import { createServer } from 'node:http'
+import { homedir } from 'node:os'
+import { extname, join, normalize } from 'node:path'
+import { board } from '@vercel/board'
+
+const PORT = Number(process.env.BOARD_UI_PORT ?? 4101)
+const BOARD_URL = (process.env.BOARD_URL ?? 'http://127.0.0.1:4100/api/board').replace(/\/+$/, '')
+const LINEAR_WORKSPACE = (process.env.BOARD_LINEAR_WORKSPACE ?? '').trim()
+const DIST = process.env.BOARD_UI_DIST ?? new URL('../dist', import.meta.url).pathname
+const HC = join(homedir(), '.local/bin/hc')
+
+const MIME = {
+	'.html': 'text/html; charset=utf-8',
+	'.js': 'text/javascript; charset=utf-8',
+	'.css': 'text/css; charset=utf-8',
+	'.svg': 'image/svg+xml',
+	'.png': 'image/png',
+	'.jpg': 'image/jpeg',
+	'.jpeg': 'image/jpeg',
+	'.webp': 'image/webp',
+	'.gif': 'image/gif',
+	'.mp4': 'video/mp4',
+	'.webm': 'video/webm',
+	'.json': 'application/json; charset=utf-8',
+	'.log': 'text/plain; charset=utf-8',
+	'.txt': 'text/plain; charset=utf-8',
+}
+
+let cached = { mtime: 0, client: null }
+
+function localTokenPath() {
+	const hash = createHash('sha256').update(BOARD_URL).digest('hex').slice(0, 32)
+	const base = process.env.XDG_CONFIG_HOME || join(homedir(), '.config')
+	return join(base, 'board', 'local', `${hash}.json`)
+}
+
+function team() {
+	const file = localTokenPath()
+	const st = statSync(file)
+	if (cached.client && cached.mtime === st.mtimeMs) return cached.client
+	const { token } = JSON.parse(readFileSync(file, 'utf8'))
+	const client = board({ url: BOARD_URL, token }).as(null)
+	cached = { mtime: st.mtimeMs, client }
+	return client
+}
+
+function livePanes() {
+	try {
+		const raw = execFileSync(HC, ['ls', '--json'], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] })
+		const data = JSON.parse(raw)
+		const out = {}
+		for (const t of data.terminals ?? []) {
+			out[t.address] = {
+				live: t.state === 'live',
+				app: t.agent ?? t.status?.app ?? null,
+				state: t.status?.state ?? t.state ?? null,
+				where: t.where ?? null,
+				title: t.title ?? null,
+			}
+		}
+		return out
+	} catch {
+		return {}
+	}
+}
+
+function readJson(req) {
+	return new Promise((resolve, reject) => {
+		let body = ''
+		req.on('data', (c) => {
+			body += c
+			if (body.length > 2_000_000) reject(new Error('body too large'))
+		})
+		req.on('end', () => {
+			if (!body.trim()) return resolve({})
+			try { resolve(JSON.parse(body)) } catch (e) { reject(e) }
+		})
+		req.on('error', reject)
+	})
+}
+
+function json(res, status, data) {
+	const payload = JSON.stringify(data)
+	res.writeHead(status, { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' })
+	res.end(payload)
+}
+
+function allowedHost(req) {
+	const host = (req.headers.host ?? '').toLowerCase()
+	return host === `127.0.0.1:${PORT}` || host === `localhost:${PORT}`
+}
+
+function allowedWrite(req) {
+	const origin = req.headers.origin
+	if (!origin) return true
+	return origin === `http://127.0.0.1:${PORT}` || origin === `http://localhost:${PORT}`
+}
+
+async function handleApi(req, res, url) {
+	if (req.method !== 'GET' && !allowedWrite(req)) {
+		return json(res, 403, { error: 'cross-origin write refused' })
+	}
+
+	const path = url.pathname
+	const b = team()
+
+	if (req.method === 'GET' && path === '/ui-api/snapshot') {
+		const [me, channelsRes, tasksRes, feedRes] = await Promise.all([
+			b.me(),
+			b.channels({ limit: 100 }),
+			b.tasks.list({ state: 'all', limit: 200 }),
+			b.threads({ limit: 80 }),
+		])
+		const channels = (channelsRes.channels ?? []).map((c) => (typeof c === 'string' ? c : c.channel ?? c.name)).filter(Boolean)
+		const channelMap = {}
+		await Promise.all(channels.map(async (ch) => {
+			try {
+				const r = await b.threads({ channel: ch, limit: 60 })
+				channelMap[ch] = r.threads ?? []
+			} catch {
+				channelMap[ch] = []
+			}
+		}))
+		return json(res, 200, {
+			me,
+			channels,
+			tasks: tasksRes.tasks ?? tasksRes.threads ?? [],
+			activity: feedRes.threads ?? [],
+			byChannel: channelMap,
+			cursor: feedRes.cursor ?? null,
+			panes: livePanes(),
+			config: { linearWorkspace: LINEAR_WORKSPACE },
+		})
+	}
+
+	const threadMatch = path.match(/^\/ui-api\/thread\/([^/]+)$/)
+	if (req.method === 'GET' && threadMatch) {
+		const data = await b.thread(decodeURIComponent(threadMatch[1]), { limit: 200 })
+		return json(res, 200, { ...data, panes: livePanes() })
+	}
+
+	const attMatch = path.match(/^\/ui-api\/attachments\/([^/]+)$/)
+	if (req.method === 'GET' && attMatch) {
+		const id = decodeURIComponent(attMatch[1])
+		const file = await b.download(id)
+		const ct = file.type || MIME[extname(file.name ?? '').toLowerCase()] || 'application/octet-stream'
+		const buf = Buffer.from(await file.arrayBuffer())
+		res.writeHead(200, {
+			'content-type': ct,
+			'content-length': buf.length,
+			'cache-control': 'private, max-age=300',
+		})
+		return res.end(buf)
+	}
+
+	if (req.method === 'GET' && path === '/ui-api/stream') {
+		const after = url.searchParams.get('after') || undefined
+		res.writeHead(200, {
+			'content-type': 'text/event-stream',
+			'cache-control': 'no-cache, no-transform',
+			connection: 'keep-alive',
+		})
+		res.write(`event: state\ndata: ${JSON.stringify({ state: 'live' })}\n\n`)
+		const ac = new AbortController()
+		req.on('close', () => ac.abort())
+		const ping = setInterval(() => {
+			try { res.write(': ping\n\n') } catch {}
+		}, 20000)
+		try {
+			for await (const ev of b.events({ all: true, ...(after ? { after } : {}) }, {
+				signal: ac.signal,
+				onState: (state) => {
+					try { res.write(`event: state\ndata: ${JSON.stringify({ state })}\n\n`) } catch {}
+				},
+			})) {
+				if (ac.signal.aborted) break
+				res.write(`event: board\ndata: ${JSON.stringify(ev)}\n\n`)
+			}
+		} catch (e) {
+			if (!ac.signal.aborted) {
+				try { res.write(`event: error\ndata: ${JSON.stringify({ message: e.message })}\n\n`) } catch {}
+			}
+		} finally {
+			clearInterval(ping)
+			if (!res.writableEnded) res.end()
+		}
+		return
+	}
+
+	const unblockMatch = path.match(/^\/ui-api\/tasks\/([^/]+)\/unblock$/)
+	if (req.method === 'POST' && unblockMatch) {
+		const m = await b.tasks.unblock(decodeURIComponent(unblockMatch[1]))
+		return json(res, 200, { message: m })
+	}
+
+	const cancelMatch = path.match(/^\/ui-api\/tasks\/([^/]+)\/cancel$/)
+	if (req.method === 'POST' && cancelMatch) {
+		const body = await readJson(req)
+		const m = await b.tasks.cancel(decodeURIComponent(cancelMatch[1]), body.reason ? { reason: String(body.reason) } : undefined)
+		return json(res, 200, { message: m })
+	}
+
+	const reopenMatch = path.match(/^\/ui-api\/tasks\/([^/]+)\/reopen$/)
+	if (req.method === 'POST' && reopenMatch) {
+		const m = await b.tasks.reopen(decodeURIComponent(reopenMatch[1]))
+		return json(res, 200, { message: m })
+	}
+
+	const replyMatch = path.match(/^\/ui-api\/threads\/([^/]+)\/reply$/)
+	if (req.method === 'POST' && replyMatch) {
+		const body = await readJson(req)
+		if (!body.text || !String(body.text).trim()) return json(res, 400, { error: 'text required' })
+		const m = await b.reply(decodeURIComponent(replyMatch[1]), String(body.text))
+		return json(res, 200, { message: m })
+	}
+
+	const reactMatch = path.match(/^\/ui-api\/threads\/([^/]+)\/react$/)
+	if (req.method === 'POST' && reactMatch) {
+		const body = await readJson(req)
+		if (!body.emoji) return json(res, 400, { error: 'emoji required' })
+		await b.react(decodeURIComponent(reactMatch[1]), String(body.emoji), { remove: Boolean(body.remove) })
+		return json(res, 200, { ok: true })
+	}
+
+	const editMatch = path.match(/^\/ui-api\/messages\/([^/]+)\/edit$/)
+	if (req.method === 'POST' && editMatch) {
+		const body = await readJson(req)
+		if (typeof body.text !== 'string' || !body.text.trim()) return json(res, 400, { error: 'text required' })
+		const m = await b.edit(decodeURIComponent(editMatch[1]), body.text)
+		return json(res, 200, { message: m })
+	}
+
+	const delMatch = path.match(/^\/ui-api\/messages\/([^/]+)\/delete$/)
+	if (req.method === 'POST' && delMatch) {
+		await b.delete(decodeURIComponent(delMatch[1]))
+		return json(res, 200, { ok: true })
+	}
+
+	const postMatch = path.match(/^\/ui-api\/channels\/(.+)\/post$/)
+	if (req.method === 'POST' && postMatch) {
+		const body = await readJson(req)
+		if (!body.text || !String(body.text).trim()) return json(res, 400, { error: 'text required' })
+		const m = await b.post(decodeURIComponent(postMatch[1]), String(body.text))
+		return json(res, 200, { message: m })
+	}
+
+	return json(res, 404, { error: 'not found' })
+}
+
+function serveStatic(res, pathname) {
+	const rel = pathname === '/' ? '/index.html' : pathname
+	const safe = normalize(rel).replace(/^(\.\.[/\\])+/, '')
+	let target = join(DIST, safe)
+	if (!existsSync(target) || statSync(target).isDirectory()) target = join(DIST, 'index.html')
+	if (!existsSync(target)) {
+		res.writeHead(503, { 'content-type': 'text/plain; charset=utf-8' })
+		return res.end('Board UI not built yet. Run vite build.')
+	}
+	const buf = readFileSync(target)
+	res.writeHead(200, {
+		'content-type': MIME[extname(target).toLowerCase()] || 'application/octet-stream',
+		'cache-control': target.endsWith('index.html') ? 'no-cache' : 'public, max-age=31536000, immutable',
+	})
+	res.end(buf)
+}
+
+const server = createServer(async (req, res) => {
+	if (!allowedHost(req)) {
+		res.writeHead(421)
+		return res.end('misdirected request')
+	}
+	const url = new URL(req.url ?? '/', `http://127.0.0.1:${PORT}`)
+	if (url.pathname.startsWith('/ui-api/')) {
+		try {
+			await handleApi(req, res, url)
+		} catch (e) {
+			if (!res.headersSent) json(res, e.status ?? 500, { error: e.message ?? String(e), code: e.code })
+		}
+		return
+	}
+	serveStatic(res, url.pathname)
+})
+
+server.listen(PORT, '127.0.0.1', () => {
+	console.log(`agent-board UI listening on http://127.0.0.1:${PORT} (board: ${BOARD_URL})`)
+})

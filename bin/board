@@ -1,0 +1,643 @@
+#!/usr/bin/env -S node --no-warnings
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
+import { execFileSync, spawn } from 'node:child_process'
+import { homedir } from 'node:os'
+import { basename, join } from 'node:path'
+import { createInterface } from 'node:readline'
+
+const BOARD_URL = process.env.BOARD_URL ?? 'http://127.0.0.1:4100/api/board'
+const UI_URL = process.env.BOARD_UI_URL ?? 'http://127.0.0.1:4101'
+const INSPECT_URL = process.env.BOARD_INSPECT_URL ?? 'http://127.0.0.1:4100'
+const VB = existsSync(join(homedir(), '.local/bin/vb'))
+	? join(homedir(), '.local/bin/vb')
+	: new URL('../node_modules/.bin/vb', import.meta.url).pathname
+const HC = join(homedir(), '.local/bin/hc')
+const HB = join(homedir(), '.local/bin/herdr-browser')
+const STATE = join(homedir(), '.local/state/board')
+const LEAD = join(STATE, 'lead')
+const BROWSER = join(STATE, 'browser')
+const CURSOR = join(STATE, 'cursor')
+const CLAIM_PROFILE = 'agent'
+
+const USAGE = `board status                                    pending approvals, active work, recent alerts, daemon + lead health
+board open [--vb]                               open or focus the board UI in Herdr Browser (--vb for stock inspector)
+board lead                                      register this Herdr pane as fallback lead for board events
+board track <key> <todo|doing|waiting|blocked|done> <summary> [--title <t>] [--ticket <id>] [--mr <ref>] [--url <u>] [--as <p>]
+board queue linear <ticket> <text> [--action comment|issue|update|status_update] [--parent <id>] [--attach <f>]... [--as <p>]
+board queue mr <title> <description> [--branch <b>] [--target <t>] [--repo <r>] [--ticket <id>] [--worktree <d>] [--head <sha>] [--draft] [--attach <f>]... [--as <p>]
+board queue slack <channel> <text> [--thread <url>] [--mode post|copy] [--attach <f>]... [--as <p>]
+board alert <monitor-id> <severity> <verdict> <text> [--priority <p>] [--attach <f>]...
+board claim <id>                                claim an unblocked task and print its full thread JSON
+board done <id> <result>                        mark a claimed task completed and label status=posted
+board fail <id> <reason>                        mark a claimed task failed
+board reply <id> <text> [--attach <f>]... [--as <p>]
+board read [channel|id]                         read board threads or one thread
+board ui <tools|snapshot|view|show|filter|act>  drive the open board tab via WebMCP
+board watch                                     tail board events and route your approvals/replies to Herdr panes`
+
+const die = (msg) => (console.error(`board: ${msg}`), process.exit(1))
+
+function vb(args, { json = false, input } = {}) {
+	const out = execFileSync(VB, ['--url', BOARD_URL, ...args, ...(json ? ['--json'] : [])], {
+		encoding: 'utf8',
+		input,
+		stdio: [input !== undefined ? 'pipe' : 'ignore', 'pipe', 'pipe'],
+	})
+	return json ? JSON.parse(out) : out.trim()
+}
+
+function hcJson(...args) {
+	return JSON.parse(execFileSync(HC, [...args, '--json'], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }))
+}
+
+function paneLive(id) {
+	if (!id) return false
+	try {
+		return hcJson('get', id).state === 'live'
+	} catch {
+		return false
+	}
+}
+
+function defaultProfile() {
+	if (process.env.BOARD_PROFILE) return process.env.BOARD_PROFILE
+	const pane = process.env.HC_TERMINAL_ID
+	if (pane) {
+		try {
+			const app = hcJson('get', pane).status?.app
+			if (app === 'claude-code') return 'claude'
+			if (app === 'antigravity') return 'agy'
+			if (app) return app.replace(/[^a-z0-9-]/gi, '-').toLowerCase().slice(0, 32)
+		} catch {}
+	}
+	return 'agent'
+}
+
+function git(cwd, ...args) {
+	try {
+		return execFileSync('git', ['-C', cwd, ...args], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trim()
+	} catch {
+		return ''
+	}
+}
+
+function parseFlags(argv, valueFlags, multiFlags = new Set(), boolFlags = new Set()) {
+	const pos = []
+	const opt = {}
+	for (const k of multiFlags) opt[k] = []
+	for (let i = 0; i < argv.length; i++) {
+		const a = argv[i]
+		if (a.startsWith('--')) {
+			const k = a.slice(2)
+			if (boolFlags.has(k)) opt[k] = true
+			else if (multiFlags.has(k)) {
+				if (i + 1 >= argv.length) die(`missing value for --${k}`)
+				opt[k].push(argv[++i])
+			} else if (valueFlags.has(k)) {
+				if (i + 1 >= argv.length) die(`missing value for --${k}`)
+				opt[k] = argv[++i]
+			} else die(`unknown option --${k}`)
+		} else pos.push(a)
+	}
+	return { pos, opt }
+}
+
+function withBlock(markdown, schema, data) {
+	const clean = Object.fromEntries(Object.entries(data).filter(([, v]) => v !== undefined && v !== null && v !== ''))
+	return `${markdown.trim()}\n\n\`\`\`json#${schema}\n${JSON.stringify(clean, null, 2)}\n\`\`\``
+}
+
+function queueTask({ channel, profile, labels, attachments, markdown, schema, data, holdReason }) {
+	const postArgs = ['post', channel, '--as', profile]
+	for (const [k, v] of Object.entries(labels)) if (v) postArgs.push('--label', `${k}=${v}`)
+	for (const file of attachments) postArgs.push('--attach', file)
+	postArgs.push('-')
+	const body = withBlock(markdown, schema, data)
+	const id = vb(postArgs, { input: body })
+	vb(['tasks', 'create', id, '--for', CLAIM_PROFILE, '--as', profile])
+	vb(['tasks', 'block', id, holdReason, '--kind', 'awaiting_approval', '--as', profile])
+	return id
+}
+
+function queue(argv) {
+	const [kind, ...rest] = argv
+	const pane = process.env.HC_TERMINAL_ID || undefined
+	const cwd = process.cwd()
+
+	if (kind === 'linear') {
+		const { pos, opt } = parseFlags(rest, new Set(['action', 'parent', 'as', 'pane']), new Set(['attach']))
+		const [ticket, ...words] = pos
+		const text = words.join(' ').trim()
+		if (!ticket || !text) die('usage: board queue linear <ticket> <text> [--action comment|issue|update|status_update] [--parent <id>] [--attach <file>]... [--as <profile>]')
+		const action = opt.action ?? 'comment'
+		const profile = opt.as ?? defaultProfile()
+		const id = queueTask({
+			channel: 'outbox/linear',
+			profile,
+			labels: { status: 'pending-approval', ticket, action },
+			attachments: opt.attach,
+			markdown: `## Linear ${action}: \`${ticket}\`\n\n${text}`,
+			schema: 'outbox-linear@1',
+			data: { ticket, action, parentId: opt.parent, pane: opt.pane ?? pane, cwd },
+			holdReason: `Approve Linear ${action} on ${ticket}`,
+		})
+		return console.log(`queued #${id} in #outbox/linear (${ticket}, blocked awaiting approval)`)
+	}
+
+	if (kind === 'mr') {
+		const { pos, opt } = parseFlags(
+			rest,
+			new Set(['branch', 'target', 'repo', 'ticket', 'worktree', 'head', 'as', 'pane']),
+			new Set(['attach']),
+			new Set(['draft']),
+		)
+		const [title, ...words] = pos
+		const description = words.join(' ').trim()
+		if (!title || !description) die('usage: board queue mr <title> <description> [--branch <b>] [--target main] [--repo <r>] [--ticket <id>] [--worktree <dir>] [--head <sha>] [--draft] [--attach <file>]... [--as <profile>]')
+		const worktree = opt.worktree ?? (git(cwd, 'rev-parse', '--show-toplevel') || cwd)
+		const branch = opt.branch ?? git(worktree, 'rev-parse', '--abbrev-ref', 'HEAD')
+		const headSha = opt.head ?? git(worktree, 'rev-parse', 'HEAD')
+		if (!branch || !headSha) die('could not determine git branch/HEAD; pass --branch and --head or run inside a git worktree')
+		const target = opt.target ?? 'main'
+		const repo = opt.repo ?? basename(worktree)
+		const ticket = opt.ticket ?? (branch.match(/\b([A-Z]{2,6}-\d+)\b/i)?.[1]?.toUpperCase() || title.match(/\b([A-Z]{2,6}-\d+)\b/)?.[1])
+		const profile = opt.as ?? defaultProfile()
+		const id = queueTask({
+			channel: 'outbox/gitlab',
+			profile,
+			labels: { status: 'pending-approval', repo, ticket, action: 'create-mr' },
+			attachments: opt.attach,
+			markdown: `## Raise MR: \`${title}\`\n\n- **Branch:** \`${branch}\` -> \`${target}\`\n- **Verified HEAD:** \`${headSha.slice(0, 10)}\`\n- **Worktree:** \`${worktree}\`\n\n${description}`,
+			schema: 'outbox-mr@1',
+			data: { title, branch, target, headSha, worktree, repo, ticket, draft: Boolean(opt.draft), pane: opt.pane ?? pane },
+			holdReason: `Approve push ${headSha.slice(0, 8)} and MR for ${branch}`,
+		})
+		return console.log(`queued #${id} in #outbox/gitlab (${branch} @ ${headSha.slice(0, 8)}, blocked awaiting approval)`)
+	}
+
+	if (kind === 'slack') {
+		const { pos, opt } = parseFlags(rest, new Set(['thread', 'mode', 'as', 'pane']), new Set(['attach']))
+		const [channel, ...words] = pos
+		const text = words.join(' ').trim()
+		if (!channel || !text) die('usage: board queue slack <channel> <text> [--thread <url>] [--mode post|copy] [--attach <file>]... [--as <profile>]')
+		const cleanChannel = channel.replace(/^#/, '')
+		const mode = opt.mode ?? 'post'
+		const profile = opt.as ?? defaultProfile()
+		const id = queueTask({
+			channel: 'outbox/slack',
+			profile,
+			labels: { status: 'pending-approval', channel: cleanChannel, action: mode },
+			attachments: opt.attach,
+			markdown: `## Draft Slack ${mode}: \`#${cleanChannel}\`${opt.thread ? `\nThread: ${opt.thread}` : ''}\n\n${text}`,
+			schema: 'outbox-slack@1',
+			data: { channel: cleanChannel, thread: opt.thread, mode, pane: opt.pane ?? pane, cwd },
+			holdReason: `Approve Slack ${mode} to #${cleanChannel}`,
+		})
+		return console.log(`queued #${id} in #outbox/slack (#${cleanChannel}, blocked awaiting approval)`)
+	}
+
+	die(`unknown queue target "${kind ?? ''}". Expected: linear, mr, or slack`)
+}
+
+const WORK_STATUSES = new Set(['todo', 'doing', 'waiting', 'blocked', 'done'])
+
+function trackWork(argv) {
+	const { pos, opt } = parseFlags(argv, new Set(['title', 'ticket', 'mr', 'url', 'as', 'pane', 'branch', 'repo', 'worktree']))
+	const [rawKey, rawStatus, ...words] = pos
+	const summary = words.join(' ').trim()
+	const status = rawStatus?.toLowerCase()
+	if (!rawKey || !WORK_STATUSES.has(status) || !summary) {
+		die('usage: board track <key> <todo|doing|waiting|blocked|done> <summary> [--title <t>] [--ticket <id>] [--mr <ref>] [--url <u>] [--as <p>]')
+	}
+	const key = rawKey.toLowerCase().replace(/[^a-z0-9-]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 48)
+	const cwd = process.cwd()
+	const worktree = opt.worktree ?? (git(cwd, 'rev-parse', '--show-toplevel') || undefined)
+	const branch = opt.branch ?? (worktree ? git(worktree, 'rev-parse', '--abbrev-ref', 'HEAD') || undefined : undefined)
+	const repo = opt.repo ?? (worktree ? basename(worktree) : undefined)
+	const ticket = (opt.ticket
+		?? rawKey.match(/\b([A-Z]{2,6}-\d+)\b/i)?.[1]
+		?? branch?.match(/\b([A-Z]{2,6}-\d+)\b/i)?.[1]
+		?? summary.match(/\b([A-Z]{2,6}-\d+)\b/)?.[1])?.toUpperCase()
+	const pane = opt.pane ?? process.env.HC_TERMINAL_ID ?? undefined
+	const profile = opt.as ?? defaultProfile()
+
+	let existing = null
+	try {
+		const res = vb(['read', 'work', '--label', `key=${key}`, '--limit', '5'], { json: true })
+		existing = (res.threads ?? []).find((t) => !t.message?.deleted)?.message ?? null
+	} catch {}
+	if (!existing && ticket) {
+		try {
+			const res = vb(['read', 'work', '--label', `ticket=${ticket}`, '--limit', '5'], { json: true })
+			existing = (res.threads ?? []).find((t) => !t.message?.deleted)?.message ?? null
+		} catch {}
+	}
+
+	const prevData = existing?.blocks?.find((b) => b.schema === 'work-item')?.data ?? {}
+	const title = opt.title ?? (typeof prevData.title === 'string' && prevData.title ? prevData.title : (ticket ? `${ticket}: ${summary.slice(0, 72)}` : rawKey))
+	const data = {
+		...prevData,
+		key,
+		title,
+		status,
+		ticket: ticket ?? prevData.ticket,
+		mr: opt.mr ?? prevData.mr,
+		branch: branch ?? prevData.branch,
+		repo: repo ?? prevData.repo,
+		worktree: worktree ?? prevData.worktree,
+		url: opt.url ?? prevData.url,
+		pane: pane ?? prevData.pane,
+	}
+	const body = withBlock(`## ${title}\n\n${summary}`, 'work-item@1', data)
+
+	if (existing) {
+		const prevStatus = existing.labels?.status
+		vb(['edit', existing.id, '-'], { input: body })
+		const labelArgs = ['label', existing.id, `status=${status}`, `key=${key}`]
+		if (data.ticket) labelArgs.push(`ticket=${data.ticket}`)
+		if (data.repo) labelArgs.push(`repo=${data.repo}`)
+		vb(labelArgs)
+		if (prevStatus !== status) {
+			vb(['reply', existing.id, '--as', profile, `[${status}] ${summary}`])
+		}
+		console.log(`updated #${existing.id} in #work (${key} -> ${status})`)
+		return
+	}
+
+	const postArgs = ['post', 'work', '--as', profile, '--label', `key=${key}`, '--label', `status=${status}`]
+	if (data.ticket) postArgs.push('--label', `ticket=${data.ticket}`)
+	if (data.repo) postArgs.push('--label', `repo=${data.repo}`)
+	postArgs.push('-')
+	const id = vb(postArgs, { input: body })
+	console.log(`tracked #${id} in #work (${key} -> ${status})`)
+}
+
+function postAlert(argv) {
+	const { pos, opt } = parseFlags(argv, new Set(['priority', 'pane']), new Set(['attach']))
+	const [monitorId, severity, verdict, ...words] = pos
+	const text = words.join(' ').trim()
+	if (!monitorId || !severity || !verdict || !text) {
+		die('usage: board alert <monitor-id> <severity> <verdict: fix|tune|leave> <text> [--priority <p>] [--attach <file>]...')
+	}
+	const pane = opt.pane ?? process.env.HC_TERMINAL_ID ?? undefined
+	const body = withBlock(
+		`Monitor \`${monitorId}\`${opt.priority ? ` (P${opt.priority})` : ''} entered **${severity}** (verdict: \`${verdict}\`)\n\n${text}`,
+		'watchdog-alert@1',
+		{ monitorId: String(monitorId), severity: severity.toLowerCase(), verdict: verdict.toLowerCase(), priority: opt.priority, pane },
+	)
+
+	let existingId = null
+	try {
+		const res = vb(['read', 'alerts', '--label', `monitor=${monitorId}`, '--limit', '5'], { json: true })
+		const recent = (res.threads ?? []).find((t) => Date.now() - Date.parse(t.message.createdAt) < 24 * 3600 * 1000)
+		if (recent) existingId = recent.message.id
+	} catch {}
+
+	const args = existingId
+		? ['reply', existingId, '--as', 'watchdog']
+		: ['post', 'alerts', '--as', 'watchdog', '--label', `monitor=${monitorId}`, '--label', `severity=${severity.toLowerCase()}`, '--label', `verdict=${verdict.toLowerCase()}`]
+	for (const file of opt.attach) args.push('--attach', file)
+	args.push('-')
+	const id = vb(args, { input: body })
+	console.log(existingId ? `updated alert thread #${existingId} (reply #${id})` : `posted alert #${id} in #alerts`)
+}
+
+function openInspector(useVb = false) {
+	const targetUrl = useVb ? INSPECT_URL : UI_URL
+	const hb = (...a) => JSON.parse(execFileSync(HB, ['do', ...a], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }))
+	const last = existsSync(BROWSER) ? readFileSync(BROWSER, 'utf8').trim() : ''
+	let shown = {}
+	try { if (last) shown = hb('browser.read', '--pane', last) } catch {}
+	if (shown.url) {
+		if (!shown.url.startsWith(targetUrl)) hb('browser.navigate', '--url', targetUrl, '--pane', last)
+		return console.log(`board UI already open in pane ${last} (${targetUrl})`)
+	}
+	const args = ['browser.open', '--profile', 'agent', '--url', targetUrl]
+	const me = process.env.HC_TERMINAL_ID
+	if (me) {
+		const ls = JSON.parse(execFileSync(HB, ['ls'], { encoding: 'utf8' }))
+		const pane = ls.spaces.flatMap((s) => s.tabs).flatMap((t) => t.terminals).find((t) => t.terminal === me)?.pane
+		if (pane) args.push('--place', 'right', '--pane', pane)
+	}
+	const opened = hb(...args)
+	if (!opened.pane) die(`herdr-browser did not open board UI: ${JSON.stringify(opened)}`)
+	mkdirSync(STATE, { recursive: true })
+	writeFileSync(BROWSER, opened.pane)
+	console.log(`board UI opened in pane ${opened.pane} (${targetUrl})`)
+}
+
+function registerLead() {
+	if (!process.env.HC_TERMINAL_ID) die('run board lead inside a Herdr pane')
+	mkdirSync(STATE, { recursive: true })
+	writeFileSync(LEAD, process.env.HC_TERMINAL_ID)
+	console.log(`lead pane registered: ${process.env.HC_TERMINAL_ID}`)
+}
+
+function showStatus() {
+	const lead = existsSync(LEAD) ? readFileSync(LEAD, 'utf8').trim() : null
+	console.log(`Board: ${UI_URL}  (lead: ${lead ? `${lead} ${paneLive(lead) ? 'live' : 'offline'}` : 'unset'})`)
+	const tasks = vb(['tasks', '--state', 'all'], { json: true })
+	const open = (tasks.tasks ?? tasks.threads ?? []).filter((t) => {
+		const m = t.message ?? t
+		const s = m.task?.state
+		return !m.deleted && s && !['completed', 'canceled'].includes(s)
+	})
+	console.log(`\nOpen tasks (${open.length}):`)
+	for (const item of open) {
+		const m = item.message ?? item
+		const state = m.task?.state ?? '?'
+		const firstLine = (m.text ?? '').split('\n')[0].replace(/^#+\s*/, '').slice(0, 72)
+		console.log(`  #${m.id}  [${state}]  #${m.channel}  ${firstLine}`)
+	}
+	try {
+		const alerts = vb(['read', 'alerts', '--limit', '10'], { json: true })
+		const list = (alerts.threads ?? []).filter((t) => !t.message?.deleted).slice(0, 5)
+		console.log(`\nRecent #alerts (${list.length}):`)
+		for (const t of list) {
+			const m = t.message
+			const firstLine = (m.text ?? '').split('\n')[0].slice(0, 78)
+			console.log(`  #${m.id}  ${m.labels?.severity ?? '?'} / ${m.labels?.verdict ?? '?'}  ${firstLine}`)
+		}
+	} catch {}
+}
+
+function findBoardBrowserPane() {
+	const saved = existsSync(BROWSER) ? readFileSync(BROWSER, 'utf8').trim() : ''
+	const ls = JSON.parse(execFileSync(HB, ['ls'], { encoding: 'utf8' }))
+	const browsers = ls.spaces.flatMap((s) => s.tabs).flatMap((t) => t.browsers ?? [])
+	if (saved && browsers.some((b) => b.pane === saved)) return saved
+	const match = browsers.find((b) => typeof b.url === 'string' && b.url.startsWith(UI_URL))
+	return match?.pane ?? null
+}
+
+function uiCommand(argv) {
+	const [sub, ...args] = argv
+	if (!sub) die('usage: board ui <tools|snapshot|view <name>|show <id>|filter <text>|act <steps-json>>')
+	let pane = findBoardBrowserPane()
+	if (!pane) {
+		openInspector(false)
+		pane = findBoardBrowserPane()
+	}
+	if (!pane) die('could not locate open board browser pane')
+
+	const hbCall = (cmd, payload) => JSON.parse(execFileSync(HB, ['do', cmd, JSON.stringify({ ...payload, pane })], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }))
+	const runTool = (name, input = {}) => {
+		const res = hbCall('browser.tool', { name, input })
+		if (res.error) die(res.error)
+		return res.result
+	}
+
+	if (sub === 'tools') {
+		console.log(JSON.stringify(hbCall('browser.tools', {}), null, 2))
+		return
+	}
+	if (sub === 'focus') {
+		console.log(JSON.stringify(runTool('board_current_focus'), null, 2))
+		return
+	}
+	if (sub === 'present') {
+		const { pos, opt } = parseFlags(args, new Set(['ticket', 'view']), new Set(), new Set(['edit']))
+		const payload = {
+			...(pos[0] ? { id: String(pos[0]).replace(/^#/, '') } : {}),
+			...(opt.ticket ? { ticket: opt.ticket } : {}),
+			...(opt.view ? { view: opt.view } : {}),
+			...(opt.edit ? { editDraft: true } : {}),
+		}
+		console.log(JSON.stringify(runTool('board_present', payload), null, 2))
+		return
+	}
+	if (sub === 'compose') {
+		const [name, ...restJson] = args
+		if (!name) die('usage: board ui compose <name> [\'{"channels":[...],"tickets":[...],"states":[...],"query":"...","remove":false}\']')
+		const extra = restJson.join(' ').trim()
+		const payload = { name, ...(extra ? JSON.parse(extra) : {}) }
+		console.log(JSON.stringify(runTool('board_compose_view', payload), null, 2))
+		return
+	}
+	if (sub === 'snapshot') {
+		console.log(JSON.stringify(runTool('snapshot'), null, 2))
+		return
+	}
+	if (sub === 'view') {
+		const target = args[0]
+		if (!target) die('usage: board ui view <inbox|work|tasks|activity|alerts|outbox/linear|outbox/gitlab|outbox/slack>')
+		const val = ['inbox', 'work', 'tasks', 'activity'].includes(target) ? target : `ch:${target.replace(/^#/, '')}`
+		console.log(JSON.stringify(runTool('act', { steps: [{ ref: 'Board views and channels', action: 'setValue', args: [val] }] }), null, 2))
+		return
+	}
+	if (sub === 'show') {
+		const id = args[0]
+		if (!id) die('usage: board ui show <id>')
+		const steps = [{ ref: 'Board items', action: 'setValue', args: [String(id).replace(/^#/, '')] }]
+		console.log(JSON.stringify(runTool('act', { steps }), null, 2))
+		return
+	}
+	if (sub === 'filter') {
+		const q = args.join(' ')
+		const step = q
+			? { ref: 'Filter items', action: 'setValue', args: [q] }
+			: { ref: 'Filter items', action: 'clear' }
+		console.log(JSON.stringify(runTool('act', { steps: [step] }), null, 2))
+		return
+	}
+	if (sub === 'act') {
+		const raw = args.join(' ').trim()
+		if (!raw) die('usage: board ui act \'[{"ref":"...","action":"...","args":[...]}]\'')
+		const parsed = JSON.parse(raw)
+		const steps = Array.isArray(parsed) ? parsed : parsed.steps
+		console.log(JSON.stringify(runTool('act', { steps }), null, 2))
+		return
+	}
+	die(`unknown board ui subcommand "${sub}"`)
+}
+
+export function isHumanEvent(ev) {
+	return ev?.actor?.kind === 'person' && ev?.payload?.by?.profile == null
+}
+
+function extractPane(msg) {
+	for (const b of msg?.blocks ?? []) {
+		if (typeof b?.data?.pane === 'string' && b.data.pane) return b.data.pane
+	}
+	return null
+}
+
+function targetPaneFor(msg) {
+	const origin = extractPane(msg)
+	if (origin && paneLive(origin)) return { pane: origin, fallback: false }
+	const lead = existsSync(LEAD) ? readFileSync(LEAD, 'utf8').trim() : null
+	if (lead && paneLive(lead)) return { pane: lead, fallback: true, origin }
+	return null
+}
+
+function deliverToPane(pane, text) {
+	execFileSync(HC, ['send', pane, text], { stdio: 'pipe' })
+}
+
+function handleEvent(ev) {
+	if (!isHumanEvent(ev)) return false
+
+	if (ev.type === 'task.unblocked') {
+		const m = ev.message
+		if (!m || m.deleted) return false
+		const target = targetPaneFor(m)
+		if (!target) {
+			console.log(new Date().toISOString(), `unblocked #${m.id} but no live pane or lead pane`)
+			return false
+		}
+		const note = target.fallback
+			? ` (origin pane ${target.origin ?? 'none'} is closed; routed to lead)`
+			: ''
+		const msg = `[board] Approved (unblocked): task #${m.id} in #${m.channel}${note}.\nRun \`board claim ${m.id}\` to claim and read the exact approved payload + attachments, execute the approved action, then run \`board done ${m.id} "<url or result>"\` (or \`board fail ${m.id} "<reason>"\` on error).`
+		deliverToPane(target.pane, msg)
+		console.log(new Date().toISOString(), `delivered task.unblocked #${m.id} -> ${target.pane}`)
+		return true
+	}
+
+	if (ev.type === 'task.canceled') {
+		const m = ev.message
+		const origin = extractPane(m)
+		if (origin && paneLive(origin)) {
+			const reason = m?.task?.reason ? `: "${m.task.reason}"` : ''
+			deliverToPane(origin, `[board] Canceled task #${m.id} in #${m.channel}${reason}. Do not execute it.`)
+			console.log(new Date().toISOString(), `delivered task.canceled #${m.id} -> ${origin}`)
+			return true
+		}
+		return false
+	}
+
+	if (ev.type === 'message.posted' && ev.message?.re) {
+		const reply = ev.message
+		let root = null
+		try {
+			root = vb(['read', reply.re], { json: true }).message
+		} catch {}
+		const target = targetPaneFor(root ?? reply)
+		if (!target) {
+			console.log(new Date().toISOString(), `reply on #${reply.re} but no live pane or lead pane`)
+			return false
+		}
+		const snippet = (reply.text ?? '').replace(/\s+/g, ' ').trim().slice(0, 300)
+		const msg = `[board] User replied on #${reply.re} (#${reply.channel}): "${snippet}"\nRead the full thread with \`board read ${reply.re}\` and revise or reply via \`board reply ${reply.re} "..."\`.`
+		deliverToPane(target.pane, msg)
+		console.log(new Date().toISOString(), `delivered reply #${reply.id} (root #${reply.re}) -> ${target.pane}`)
+		return true
+	}
+
+	return false
+}
+
+async function watchLoop() {
+	mkdirSync(STATE, { recursive: true })
+	if (!existsSync(CURSOR)) {
+		try {
+			const r = vb(['read', '--limit', '1'], { json: true })
+			if (r.cursor) writeFileSync(CURSOR, String(r.cursor))
+		} catch {}
+	}
+	const sleep = (ms) => new Promise((r) => setTimeout(r, ms))
+	while (true) {
+		const after = existsSync(CURSOR) ? readFileSync(CURSOR, 'utf8').trim() : ''
+		const args = ['--url', BOARD_URL, 'tail', '--json', ...(after ? ['--after', after] : [])]
+		console.log(new Date().toISOString(), `tailing ${BOARD_URL} (after=${after || 'live'})`)
+		await new Promise((resolve) => {
+			const child = spawn(VB, args, { stdio: ['ignore', 'pipe', 'pipe'] })
+			const rl = createInterface({ input: child.stdout })
+			rl.on('line', (line) => {
+				if (!line.trim()) return
+				let ev
+				try { ev = JSON.parse(line) } catch { return }
+				if (ev.cursor) writeFileSync(CURSOR, String(ev.cursor))
+				try { handleEvent(ev) } catch (e) { console.error(new Date().toISOString(), 'handleEvent error:', e.message) }
+			})
+			child.stderr.on('data', (d) => {
+				const s = d.toString().trim()
+				if (s && !s.includes('NO_COLOR')) console.error(new Date().toISOString(), s)
+			})
+			child.on('exit', (code) => {
+				console.error(new Date().toISOString(), `vb tail exited (${code}), reconnecting...`)
+				resolve()
+			})
+		})
+		await sleep(2000)
+	}
+}
+
+function selftest() {
+	const human = { actor: { kind: 'person' }, payload: { by: { actor: 'local:user:user', profile: null } } }
+	const agent = { actor: { kind: 'agent' }, payload: { by: { actor: 'local:user:user+claude', profile: 'claude' } } }
+	console.assert(isHumanEvent(human) === true, 'human event passes')
+	console.assert(isHumanEvent(agent) === false, 'agent event rejected')
+	const body = withBlock('hello', 'outbox-linear@1', { ticket: 'ORC-1', action: 'comment', empty: '' })
+	console.assert(body.includes('```json#outbox-linear@1') && !body.includes('"empty"'), 'withBlock omits empty fields')
+	console.assert(extractPane({ blocks: [{ schema: 'outbox-mr', data: { pane: 't18h' } }] }) === 't18h', 'extractPane')
+	const parsed = parseFlags(['ORC-1', 'hello', 'world', '--attach', 'a.png', '--attach', 'b.mp4', '--action', 'comment'], new Set(['action']), new Set(['attach']))
+	console.assert(parsed.pos.join(' ') === 'ORC-1 hello world' && parsed.opt.attach.length === 2 && parsed.opt.action === 'comment', 'parseFlags')
+	console.log('ok')
+}
+
+function initSchemas() {
+	const defs = [
+		['work-item@1', 'Active workstream tracked from a live agent pane.', { type: 'object', required: ['key', 'status'], properties: { key: { type: 'string' }, title: { type: 'string' }, status: { type: 'string', enum: ['todo', 'doing', 'waiting', 'blocked', 'done'] }, ticket: { type: 'string' }, mr: { type: 'string' }, branch: { type: 'string' }, repo: { type: 'string' }, worktree: { type: 'string' }, url: { type: 'string' }, pane: { type: 'string' } } }],
+		['outbox-linear@1', 'Draft Linear action awaiting approval.', { type: 'object', required: ['ticket', 'action'], properties: { ticket: { type: 'string' }, action: { type: 'string', enum: ['comment', 'issue', 'update', 'status_update'] }, parentId: { type: 'string' }, pane: { type: 'string' }, cwd: { type: 'string' } } }],
+		['outbox-mr@1', 'Draft GitLab MR action awaiting approval.', { type: 'object', required: ['title', 'branch', 'headSha', 'worktree'], properties: { title: { type: 'string' }, branch: { type: 'string' }, target: { type: 'string' }, headSha: { type: 'string' }, worktree: { type: 'string' }, repo: { type: 'string' }, ticket: { type: 'string' }, draft: { type: 'boolean' }, pane: { type: 'string' } } }],
+		['outbox-slack@1', 'Draft Slack message awaiting approval.', { type: 'object', required: ['channel'], properties: { channel: { type: 'string' }, thread: { type: 'string' }, mode: { type: 'string', enum: ['post', 'copy'] }, pane: { type: 'string' }, cwd: { type: 'string' } } }],
+		['watchdog-alert@1', 'Datadog monitor triage summary from watchdog.', { type: 'object', required: ['monitorId', 'severity', 'verdict'], properties: { monitorId: { type: 'string' }, severity: { type: 'string' }, verdict: { type: 'string', enum: ['fix', 'tune', 'leave'] }, priority: { type: 'string' }, pane: { type: 'string' } } }],
+	]
+	for (const [name, description, schema] of defs) {
+		try {
+			console.log(vb(['schemas', 'create', name, '--description', description, '--data', JSON.stringify(schema)]))
+		} catch (e) {
+			const msg = String(e.stderr || e.message || '')
+			if (msg.includes('already registered') || msg.includes('registered with')) console.log(`${name} already registered`)
+			else throw e
+		}
+	}
+}
+
+const [cmd, ...rest] = process.argv.slice(2)
+if (!cmd || cmd === 'help' || cmd === '--help' || cmd === '-h') console.log(USAGE)
+else if (cmd === 'selftest') selftest()
+else if (cmd === 'init-schemas') initSchemas()
+else if (cmd === 'status') showStatus()
+else if (cmd === 'open') openInspector(rest.includes('--vb'))
+else if (cmd === 'lead') registerLead()
+else if (cmd === 'track') trackWork(rest)
+else if (cmd === 'queue') queue(rest)
+else if (cmd === 'alert') postAlert(rest)
+else if (cmd === 'claim') {
+	const id = rest[0]
+	if (!id) die('usage: board claim <id>')
+	vb(['tasks', 'claim', id, '--as', CLAIM_PROFILE])
+	console.log(JSON.stringify(vb(['read', id], { json: true }), null, 2))
+} else if (cmd === 'done') {
+	const [id, ...words] = rest
+	const result = words.join(' ').trim()
+	if (!id || !result) die('usage: board done <id> <result>')
+	vb(['tasks', 'complete', id, result, '--as', CLAIM_PROFILE])
+	try { vb(['label', id, 'status=posted', '--as', CLAIM_PROFILE]) } catch {}
+	console.log(`completed #${id}`)
+} else if (cmd === 'fail') {
+	const [id, ...words] = rest
+	const reason = words.join(' ').trim()
+	if (!id || !reason) die('usage: board fail <id> <reason>')
+	vb(['tasks', 'fail', id, reason, '--as', CLAIM_PROFILE])
+	console.log(`failed #${id}`)
+} else if (cmd === 'reply') {
+	const { pos, opt } = parseFlags(rest, new Set(['as']), new Set(['attach']))
+	const [id, ...words] = pos
+	const text = words.join(' ').trim()
+	if (!id || (!text && !opt.attach.length)) die('usage: board reply <id> <text> [--attach <file>]... [--as <profile>]')
+	const args = ['reply', id, '--as', opt.as ?? defaultProfile()]
+	for (const f of opt.attach) args.push('--attach', f)
+	if (text) args.push(text)
+	console.log(`replied #${vb(args)}`)
+} else if (cmd === 'read') {
+	console.log(vb(['read', ...rest]))
+} else if (cmd === 'ui') {
+	uiCommand(rest)
+} else if (cmd === 'watch') {
+	await watchLoop()
+} else {
+	die(`unknown command "${cmd}"\n\n${USAGE}`)
+}
