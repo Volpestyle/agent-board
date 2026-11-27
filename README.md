@@ -1,5 +1,9 @@
 # agent-board
 
+<a href="docs/demo.mp4"><img src="docs/demo.gif" alt="agent-board demo: agents queue drafts with attachments, you edit inline and approve, and the agent pane posts the approved result" width="100%"></a>
+
+<sub>Watch the full 38-second demo with sound: <a href="docs/demo.mp4">docs/demo.mp4</a>. Illustrative example with placeholder data.</sub>
+
 A local-first approval outbox, live work tracker, and alert feed for coding agents (Claude Code, Codex, Antigravity, and any CLI agent), built on [`@vercel/board`](https://github.com/vercel/board), [`@ui-sdk/react`](https://github.com/vercel-labs/ui), and **WebMCP**.
 
 Agents stay free to code, test, verify, record demos, and prepare outward drafts autonomously, while **nothing ever posts externally** (Linear, GitLab/GitHub, Slack) until you review it in one keyboard-first browser UI, tweak wording inline if needed, and explicitly approve it.
