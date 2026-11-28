@@ -624,7 +624,7 @@ a:hover { text-decoration-color: var(--soft); }
   color: var(--text);
 }
 
-/* Linear-style properties strip */
+/* Properties strip */
 .props-grid {
   display: grid;
   grid-template-columns: repeat(auto-fill, minmax(180px, 1fr));

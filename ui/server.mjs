@@ -10,6 +10,7 @@ import { board } from '@vercel/board'
 const PORT = Number(process.env.BOARD_UI_PORT ?? 4101)
 const BOARD_URL = (process.env.BOARD_URL ?? 'http://127.0.0.1:4100/api/board').replace(/\/+$/, '')
 const LINEAR_WORKSPACE = (process.env.BOARD_LINEAR_WORKSPACE ?? '').trim()
+const ISSUE_URL_TEMPLATE = (process.env.BOARD_ISSUE_URL_TEMPLATE ?? (LINEAR_WORKSPACE ? `https://linear.app/${LINEAR_WORKSPACE}/issue/{id}` : '')).trim()
 const DIST = process.env.BOARD_UI_DIST ?? new URL('../dist', import.meta.url).pathname
 const HC = join(homedir(), '.local/bin/hc')
 
@@ -133,7 +134,7 @@ async function handleApi(req, res, url) {
 			byChannel: channelMap,
 			cursor: feedRes.cursor ?? null,
 			panes: livePanes(),
-			config: { linearWorkspace: LINEAR_WORKSPACE },
+			config: { issueUrlTemplate: ISSUE_URL_TEMPLATE },
 		})
 	}
 

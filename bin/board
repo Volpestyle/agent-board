@@ -23,9 +23,10 @@ const USAGE = `board status                                    pending approvals
 board open [--vb]                               open or focus the board UI in Herdr Browser (--vb for stock inspector)
 board lead                                      register this Herdr pane as fallback lead for board events
 board track <key> <todo|doing|waiting|blocked|done> <summary> [--title <t>] [--ticket <id>] [--mr <ref>] [--url <u>] [--as <p>]
-board queue linear <ticket> <text> [--action comment|issue|update|status_update] [--parent <id>] [--attach <f>]... [--as <p>]
-board queue mr <title> <description> [--branch <b>] [--target <t>] [--repo <r>] [--ticket <id>] [--worktree <d>] [--head <sha>] [--draft] [--attach <f>]... [--as <p>]
-board queue slack <channel> <text> [--thread <url>] [--mode post|copy] [--attach <f>]... [--as <p>]
+board queue issue <id> <text> [--action comment|issue|update|status_update] [--parent <id>] [--attach <f>]... [--as <p>]
+board queue pr <title> <description> [--branch <b>] [--target <t>] [--repo <r>] [--ticket <id>] [--worktree <d>] [--head <sha>] [--draft] [--attach <f>]... [--as <p>]
+board queue chat <channel> <text> [--thread <url>] [--mode post|copy] [--attach <f>]... [--as <p>]
+                                                aliases: linear -> issue, mr -> pr, slack -> chat
 board alert <monitor-id> <severity> <verdict> <text> [--priority <p>] [--attach <f>]...
 board claim <id>                                claim an unblocked task and print its full thread JSON
 board done <id> <result>                        mark a claimed task completed and label status=posted
@@ -124,27 +125,28 @@ function queue(argv) {
 	const pane = process.env.HC_TERMINAL_ID || undefined
 	const cwd = process.cwd()
 
-	if (kind === 'linear') {
-		const { pos, opt } = parseFlags(rest, new Set(['action', 'parent', 'as', 'pane']), new Set(['attach']))
+	if (kind === 'issue' || kind === 'linear') {
+		const { pos, opt } = parseFlags(rest, new Set(['action', 'parent', 'as', 'pane', 'url']), new Set(['attach']))
 		const [ticket, ...words] = pos
 		const text = words.join(' ').trim()
-		if (!ticket || !text) die('usage: board queue linear <ticket> <text> [--action comment|issue|update|status_update] [--parent <id>] [--attach <file>]... [--as <profile>]')
+		if (!ticket || !text) die('usage: board queue issue <id> <text> [--action comment|issue|update|status_update] [--parent <id>] [--url <url>] [--attach <file>]... [--as <profile>]')
 		const action = opt.action ?? 'comment'
 		const profile = opt.as ?? defaultProfile()
+		const channel = kind === 'linear' ? 'outbox/linear' : 'outbox/issues'
 		const id = queueTask({
-			channel: 'outbox/linear',
+			channel,
 			profile,
 			labels: { status: 'pending-approval', ticket, action },
 			attachments: opt.attach,
-			markdown: `## Linear ${action}: \`${ticket}\`\n\n${text}`,
+			markdown: `## Issue ${action}: \`${ticket}\`\n\n${text}`,
 			schema: 'outbox-linear@1',
-			data: { ticket, action, parentId: opt.parent, pane: opt.pane ?? pane, cwd },
-			holdReason: `Approve Linear ${action} on ${ticket}`,
+			data: { ticket, action, parentId: opt.parent, url: opt.url, pane: opt.pane ?? pane, cwd },
+			holdReason: `Approve issue ${action} on ${ticket}`,
 		})
-		return console.log(`queued #${id} in #outbox/linear (${ticket}, blocked awaiting approval)`)
+		return console.log(`queued #${id} in #${channel} (${ticket}, blocked awaiting approval)`)
 	}
 
-	if (kind === 'mr') {
+	if (kind === 'pr' || kind === 'mr') {
 		const { pos, opt } = parseFlags(
 			rest,
 			new Set(['branch', 'target', 'repo', 'ticket', 'worktree', 'head', 'as', 'pane']),
@@ -153,7 +155,7 @@ function queue(argv) {
 		)
 		const [title, ...words] = pos
 		const description = words.join(' ').trim()
-		if (!title || !description) die('usage: board queue mr <title> <description> [--branch <b>] [--target main] [--repo <r>] [--ticket <id>] [--worktree <dir>] [--head <sha>] [--draft] [--attach <file>]... [--as <profile>]')
+		if (!title || !description) die('usage: board queue pr <title> <description> [--branch <b>] [--target main] [--repo <r>] [--ticket <id>] [--worktree <dir>] [--head <sha>] [--draft] [--attach <file>]... [--as <profile>]')
 		const worktree = opt.worktree ?? (git(cwd, 'rev-parse', '--show-toplevel') || cwd)
 		const branch = opt.branch ?? git(worktree, 'rev-parse', '--abbrev-ref', 'HEAD')
 		const headSha = opt.head ?? git(worktree, 'rev-parse', 'HEAD')
@@ -162,41 +164,44 @@ function queue(argv) {
 		const repo = opt.repo ?? basename(worktree)
 		const ticket = opt.ticket ?? (branch.match(/\b([A-Z]{2,6}-\d+)\b/i)?.[1]?.toUpperCase() || title.match(/\b([A-Z]{2,6}-\d+)\b/)?.[1])
 		const profile = opt.as ?? defaultProfile()
+		const channel = kind === 'mr' ? 'outbox/gitlab' : 'outbox/pr'
+		const labelWord = kind === 'mr' ? 'MR' : 'PR'
 		const id = queueTask({
-			channel: 'outbox/gitlab',
+			channel,
 			profile,
-			labels: { status: 'pending-approval', repo, ticket, action: 'create-mr' },
+			labels: { status: 'pending-approval', repo, ticket, action: 'create-pr' },
 			attachments: opt.attach,
-			markdown: `## Raise MR: \`${title}\`\n\n- **Branch:** \`${branch}\` -> \`${target}\`\n- **Verified HEAD:** \`${headSha.slice(0, 10)}\`\n- **Worktree:** \`${worktree}\`\n\n${description}`,
+			markdown: `## Open ${labelWord}: \`${title}\`\n\n- **Branch:** \`${branch}\` -> \`${target}\`\n- **Verified HEAD:** \`${headSha.slice(0, 10)}\`\n- **Worktree:** \`${worktree}\`\n\n${description}`,
 			schema: 'outbox-mr@1',
 			data: { title, branch, target, headSha, worktree, repo, ticket, draft: Boolean(opt.draft), pane: opt.pane ?? pane },
-			holdReason: `Approve push ${headSha.slice(0, 8)} and MR for ${branch}`,
+			holdReason: `Approve push ${headSha.slice(0, 8)} and ${labelWord} for ${branch}`,
 		})
-		return console.log(`queued #${id} in #outbox/gitlab (${branch} @ ${headSha.slice(0, 8)}, blocked awaiting approval)`)
+		return console.log(`queued #${id} in #${channel} (${branch} @ ${headSha.slice(0, 8)}, blocked awaiting approval)`)
 	}
 
-	if (kind === 'slack') {
+	if (kind === 'chat' || kind === 'slack') {
 		const { pos, opt } = parseFlags(rest, new Set(['thread', 'mode', 'as', 'pane']), new Set(['attach']))
-		const [channel, ...words] = pos
+		const [channelName, ...words] = pos
 		const text = words.join(' ').trim()
-		if (!channel || !text) die('usage: board queue slack <channel> <text> [--thread <url>] [--mode post|copy] [--attach <file>]... [--as <profile>]')
-		const cleanChannel = channel.replace(/^#/, '')
+		if (!channelName || !text) die('usage: board queue chat <channel> <text> [--thread <url>] [--mode post|copy] [--attach <file>]... [--as <profile>]')
+		const cleanChannel = channelName.replace(/^#/, '')
 		const mode = opt.mode ?? 'post'
 		const profile = opt.as ?? defaultProfile()
+		const outboxChannel = kind === 'slack' ? 'outbox/slack' : 'outbox/chat'
 		const id = queueTask({
-			channel: 'outbox/slack',
+			channel: outboxChannel,
 			profile,
 			labels: { status: 'pending-approval', channel: cleanChannel, action: mode },
 			attachments: opt.attach,
-			markdown: `## Draft Slack ${mode}: \`#${cleanChannel}\`${opt.thread ? `\nThread: ${opt.thread}` : ''}\n\n${text}`,
+			markdown: `## Draft message (${mode}): \`#${cleanChannel}\`${opt.thread ? `\nThread: ${opt.thread}` : ''}\n\n${text}`,
 			schema: 'outbox-slack@1',
 			data: { channel: cleanChannel, thread: opt.thread, mode, pane: opt.pane ?? pane, cwd },
-			holdReason: `Approve Slack ${mode} to #${cleanChannel}`,
+			holdReason: `Approve message (${mode}) to #${cleanChannel}`,
 		})
-		return console.log(`queued #${id} in #outbox/slack (#${cleanChannel}, blocked awaiting approval)`)
+		return console.log(`queued #${id} in #${outboxChannel} (#${cleanChannel}, blocked awaiting approval)`)
 	}
 
-	die(`unknown queue target "${kind ?? ''}". Expected: linear, mr, or slack`)
+	die(`unknown queue target "${kind ?? ''}". Expected: issue, pr, or chat (aliases: linear, mr, slack)`)
 }
 
 const WORK_STATUSES = new Set(['todo', 'doing', 'waiting', 'blocked', 'done'])
@@ -420,7 +425,7 @@ function uiCommand(argv) {
 	}
 	if (sub === 'view') {
 		const target = args[0]
-		if (!target) die('usage: board ui view <inbox|work|tasks|activity|alerts|outbox/linear|outbox/gitlab|outbox/slack>')
+		if (!target) die('usage: board ui view <inbox|work|tasks|activity|alerts|outbox/issues|outbox/pr|outbox/chat>')
 		const val = ['inbox', 'work', 'tasks', 'activity'].includes(target) ? target : `ch:${target.replace(/^#/, '')}`
 		console.log(JSON.stringify(runTool('act', { steps: [{ ref: 'Board views and channels', action: 'setValue', args: [val] }] }), null, 2))
 		return
@@ -568,21 +573,21 @@ function selftest() {
 	const agent = { actor: { kind: 'agent' }, payload: { by: { actor: 'local:user:user+claude', profile: 'claude' } } }
 	console.assert(isHumanEvent(human) === true, 'human event passes')
 	console.assert(isHumanEvent(agent) === false, 'agent event rejected')
-	const body = withBlock('hello', 'outbox-linear@1', { ticket: 'ORC-1', action: 'comment', empty: '' })
+	const body = withBlock('hello', 'outbox-linear@1', { ticket: 'ISS-1', action: 'comment', empty: '' })
 	console.assert(body.includes('```json#outbox-linear@1') && !body.includes('"empty"'), 'withBlock omits empty fields')
 	console.assert(extractPane({ blocks: [{ schema: 'outbox-mr', data: { pane: 't18h' } }] }) === 't18h', 'extractPane')
-	const parsed = parseFlags(['ORC-1', 'hello', 'world', '--attach', 'a.png', '--attach', 'b.mp4', '--action', 'comment'], new Set(['action']), new Set(['attach']))
-	console.assert(parsed.pos.join(' ') === 'ORC-1 hello world' && parsed.opt.attach.length === 2 && parsed.opt.action === 'comment', 'parseFlags')
+	const parsed = parseFlags(['ISS-1', 'hello', 'world', '--attach', 'a.png', '--attach', 'b.mp4', '--action', 'comment'], new Set(['action']), new Set(['attach']))
+	console.assert(parsed.pos.join(' ') === 'ISS-1 hello world' && parsed.opt.attach.length === 2 && parsed.opt.action === 'comment', 'parseFlags')
 	console.log('ok')
 }
 
 function initSchemas() {
 	const defs = [
 		['work-item@1', 'Active workstream tracked from a live agent pane.', { type: 'object', required: ['key', 'status'], properties: { key: { type: 'string' }, title: { type: 'string' }, status: { type: 'string', enum: ['todo', 'doing', 'waiting', 'blocked', 'done'] }, ticket: { type: 'string' }, mr: { type: 'string' }, branch: { type: 'string' }, repo: { type: 'string' }, worktree: { type: 'string' }, url: { type: 'string' }, pane: { type: 'string' } } }],
-		['outbox-linear@1', 'Draft Linear action awaiting approval.', { type: 'object', required: ['ticket', 'action'], properties: { ticket: { type: 'string' }, action: { type: 'string', enum: ['comment', 'issue', 'update', 'status_update'] }, parentId: { type: 'string' }, pane: { type: 'string' }, cwd: { type: 'string' } } }],
-		['outbox-mr@1', 'Draft GitLab MR action awaiting approval.', { type: 'object', required: ['title', 'branch', 'headSha', 'worktree'], properties: { title: { type: 'string' }, branch: { type: 'string' }, target: { type: 'string' }, headSha: { type: 'string' }, worktree: { type: 'string' }, repo: { type: 'string' }, ticket: { type: 'string' }, draft: { type: 'boolean' }, pane: { type: 'string' } } }],
-		['outbox-slack@1', 'Draft Slack message awaiting approval.', { type: 'object', required: ['channel'], properties: { channel: { type: 'string' }, thread: { type: 'string' }, mode: { type: 'string', enum: ['post', 'copy'] }, pane: { type: 'string' }, cwd: { type: 'string' } } }],
-		['watchdog-alert@1', 'Datadog monitor triage summary from watchdog.', { type: 'object', required: ['monitorId', 'severity', 'verdict'], properties: { monitorId: { type: 'string' }, severity: { type: 'string' }, verdict: { type: 'string', enum: ['fix', 'tune', 'leave'] }, priority: { type: 'string' }, pane: { type: 'string' } } }],
+		['outbox-linear@1', 'Draft issue action awaiting approval.', { type: 'object', required: ['ticket', 'action'], properties: { ticket: { type: 'string' }, action: { type: 'string', enum: ['comment', 'issue', 'update', 'status_update'] }, parentId: { type: 'string' }, url: { type: 'string' }, pane: { type: 'string' }, cwd: { type: 'string' } } }],
+		['outbox-mr@1', 'Draft PR/MR action awaiting approval.', { type: 'object', required: ['title', 'branch', 'headSha', 'worktree'], properties: { title: { type: 'string' }, branch: { type: 'string' }, target: { type: 'string' }, headSha: { type: 'string' }, worktree: { type: 'string' }, repo: { type: 'string' }, ticket: { type: 'string' }, draft: { type: 'boolean' }, pane: { type: 'string' } } }],
+		['outbox-slack@1', 'Draft chat message awaiting approval.', { type: 'object', required: ['channel'], properties: { channel: { type: 'string' }, thread: { type: 'string' }, mode: { type: 'string', enum: ['post', 'copy'] }, pane: { type: 'string' }, cwd: { type: 'string' } } }],
+		['watchdog-alert@1', 'Alert triage summary.', { type: 'object', required: ['monitorId', 'severity', 'verdict'], properties: { monitorId: { type: 'string' }, severity: { type: 'string' }, verdict: { type: 'string', enum: ['fix', 'tune', 'leave'] }, priority: { type: 'string' }, pane: { type: 'string' } } }],
 	]
 	for (const [name, description, schema] of defs) {
 		try {

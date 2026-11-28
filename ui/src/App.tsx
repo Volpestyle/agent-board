@@ -40,13 +40,13 @@ function mergeNewest(map: Record<string, BoardMessage>, list: BoardMessage[]): R
 	return next
 }
 
-const DEFAULT_CHANNELS = ['work', 'alerts', 'outbox/linear', 'outbox/gitlab', 'outbox/slack']
+const DEFAULT_CHANNELS = ['work', 'alerts', 'outbox/issues', 'outbox/pr', 'outbox/chat']
 
 export function App() {
 	const [messages, setMessages] = useState<Record<string, BoardMessage>>({})
 	const [channels, setChannels] = useState<string[]>(DEFAULT_CHANNELS)
 	const [panes, setPanes] = useState<Record<string, PaneInfo>>({})
-	const [linearWorkspace, setLinearWorkspace] = useState<string>('')
+	const [issueUrlTemplate, setIssueUrlTemplate] = useState<string>('')
 	const [view, setView] = useState<NavView>('inbox')
 	const [filter, setFilter] = useState<FilterMode>('open')
 	const [search, setSearch] = useState('')
@@ -89,7 +89,7 @@ export function App() {
 			const chSet = new Set([...DEFAULT_CHANNELS, ...(snap.channels ?? [])])
 			setChannels([...chSet])
 			setPanes(snap.panes ?? {})
-			if (snap.config?.linearWorkspace) setLinearWorkspace(snap.config.linearWorkspace)
+			if (snap.config?.issueUrlTemplate) setIssueUrlTemplate(snap.config.issueUrlTemplate)
 			if (snap.cursor) setCursor(snap.cursor)
 		} catch (e) {
 			notify(`Failed to load board: ${(e as Error).message}`, true)
@@ -759,7 +759,7 @@ export function App() {
 							root={selectedRoot}
 							replies={selectedId ? threadReplies[selectedId] ?? [] : []}
 							panes={panes}
-							linearWorkspace={linearWorkspace}
+							issueUrlTemplate={issueUrlTemplate}
 							replyDraft={replyDraft}
 							onReplyDraftChange={setReplyDraft}
 							editingDraft={editingDraft}

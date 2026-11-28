@@ -9,7 +9,7 @@ interface DetailPaneProps {
 	root: BoardMessage | null
 	replies: BoardMessage[]
 	panes: Record<string, PaneInfo>
-	linearWorkspace?: string
+	issueUrlTemplate?: string
 	replyDraft: string
 	onReplyDraftChange: (v: string) => void
 	editingDraft: boolean
@@ -23,21 +23,25 @@ interface DetailPaneProps {
 	replyInputRef: React.RefObject<HTMLTextAreaElement | null>
 }
 
-function MetadataStrip({ msg, panes, linearWorkspace }: { msg: BoardMessage; panes: Record<string, PaneInfo>; linearWorkspace?: string }) {
+function MetadataStrip({ msg, panes, issueUrlTemplate }: { msg: BoardMessage; panes: Record<string, PaneInfo>; issueUrlTemplate?: string }) {
 	const block = msg.blocks?.[0]
 	if (!block?.data) return null
 	const d = block.data
 	const entries: Array<{ k: string; v: string; href?: string }> = []
 
 	if (typeof d.ticket === 'string' && d.ticket) {
-		const href = linearWorkspace ? `https://linear.app/${linearWorkspace}/issue/${d.ticket}` : `https://linear.app/issue/${d.ticket}`
-		entries.push({ k: 'Ticket', v: d.ticket, href })
+		const href = typeof d.url === 'string' && d.url
+			? d.url
+			: issueUrlTemplate
+				? issueUrlTemplate.replace('{id}', encodeURIComponent(d.ticket))
+				: undefined
+		entries.push({ k: 'Issue', v: d.ticket, href })
 	}
 	if (typeof d.status === 'string' && d.status) entries.push({ k: 'Status', v: d.status })
-	if (typeof d.mr === 'string' && d.mr) entries.push({ k: 'MR', v: d.mr })
-	if (typeof d.url === 'string' && d.url) entries.push({ k: 'Link', v: d.url, href: d.url })
+	if (typeof d.mr === 'string' && d.mr) entries.push({ k: 'PR / MR', v: d.mr })
+	if (typeof d.url === 'string' && d.url && !d.ticket) entries.push({ k: 'Link', v: d.url, href: d.url })
 	if (typeof d.monitorId === 'string' && d.monitorId) {
-		entries.push({ k: 'Monitor', v: d.monitorId, href: `https://app.datadoghq.com/monitors/${d.monitorId}` })
+		entries.push({ k: 'Monitor', v: d.monitorId })
 	}
 	if (typeof d.action === 'string' && d.action) entries.push({ k: 'Action', v: d.action })
 	if (typeof d.severity === 'string' && d.severity) entries.push({ k: 'Severity', v: d.severity })
@@ -47,7 +51,7 @@ function MetadataStrip({ msg, panes, linearWorkspace }: { msg: BoardMessage; pan
 		entries.push({ k: 'Branch', v: `${d.branch}${d.target ? ` -> ${d.target}` : ''}` })
 	}
 	if (typeof d.headSha === 'string' && d.headSha) entries.push({ k: 'Verified HEAD', v: d.headSha.slice(0, 10) })
-	if (typeof d.channel === 'string' && d.channel) entries.push({ k: 'Slack Channel', v: `#${d.channel}` })
+	if (typeof d.channel === 'string' && d.channel) entries.push({ k: 'Channel', v: `#${d.channel}` })
 	if (typeof d.mode === 'string' && d.mode) entries.push({ k: 'Mode', v: d.mode })
 	if (typeof d.worktree === 'string' && d.worktree) entries.push({ k: 'Worktree', v: d.worktree })
 	if (typeof d.pane === 'string' && d.pane) {
@@ -82,7 +86,7 @@ export function DetailPane({
 	root,
 	replies,
 	panes,
-	linearWorkspace,
+	issueUrlTemplate,
 	replyDraft,
 	onReplyDraftChange,
 	editingDraft,
@@ -271,7 +275,7 @@ export function DetailPane({
 						</div>
 					)}
 
-					<MetadataStrip msg={root} panes={panes} linearWorkspace={linearWorkspace} />
+					<MetadataStrip msg={root} panes={panes} issueUrlTemplate={issueUrlTemplate} />
 
 					{isEditableDraft ? (
 						<div className={`draft-surface${editingDraft ? ' editing' : ''}`}>

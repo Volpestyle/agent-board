@@ -74,7 +74,7 @@ export interface SnapshotResponse {
 	byChannel: Record<string, ThreadSummary[]>
 	cursor: string | null
 	panes: Record<string, PaneInfo>
-	config?: { linearWorkspace?: string }
+	config?: { issueUrlTemplate?: string }
 }
 
 export interface ThreadResponse {

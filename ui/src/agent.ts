@@ -97,8 +97,8 @@ export function mountWebMcp(): () => void {
 				type: 'object',
 				properties: {
 					id: { type: 'string', description: 'Message/task ID to focus' },
-					ticket: { type: 'string', description: 'Ticket identifier (e.g. ORC-928) to focus' },
-					view: { type: 'string', description: 'Optional view or channel name (inbox, work, tasks, activity, alerts, outbox/linear, etc.)' },
+					ticket: { type: 'string', description: 'Issue/ticket identifier (e.g. #128 or ENG-128) to focus' },
+					view: { type: 'string', description: 'Optional view or channel name (inbox, work, tasks, activity, alerts, outbox/issues, outbox/pr, outbox/chat, etc.)' },
 					editDraft: { type: 'boolean', description: 'Open inline draft editor when focusing a blocked outbox draft' },
 				},
 			},
@@ -118,8 +118,8 @@ export function mountWebMcp(): () => void {
 				properties: {
 					id: { type: 'string', description: 'Optional stable slug id for the view' },
 					name: { type: 'string', description: 'Display name shown in the sidebar' },
-					channels: { type: 'array', items: { type: 'string' }, description: 'Channel paths to include (e.g. ["work", "alerts", "outbox/linear"])' },
-					tickets: { type: 'array', items: { type: 'string' }, description: 'Ticket keys to include (e.g. ["ORC-928"])' },
+					channels: { type: 'array', items: { type: 'string' }, description: 'Channel paths to include (e.g. ["work", "alerts", "outbox/issues"])' },
+					tickets: { type: 'array', items: { type: 'string' }, description: 'Issue/ticket keys to include (e.g. ["#128"])' },
 					states: { type: 'array', items: { type: 'string' }, description: 'Task or work states to include (e.g. ["blocked", "doing", "waiting"])' },
 					query: { type: 'string', description: 'Substring match against item text/labels' },
 					remove: { type: 'boolean', description: 'Set true to remove this custom view' },
