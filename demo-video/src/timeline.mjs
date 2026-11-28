@@ -1,0 +1,45 @@
+export const FPS = 30
+export const DUR = 38
+
+export const T = {
+	introOut: 3.55,
+	uiIn: 3.8,
+	arrLin: 4.9,
+	arrMr: 5.8,
+	arrAlert: 6.7,
+	clickRow: 8.7,
+	whip1: [9.3, 9.95],
+	scrollDown: [11.3, 12.1],
+	clickLog: 12.9,
+	scrollUp: [14.2, 14.95],
+	clickEdit: 15.5,
+	pushIn: [15.7, 16.4],
+	selectWord: 16.8,
+	typeStart: 17.15,
+	typeEnd: 18.05,
+	pullBack: [18.3, 18.95],
+	clickApprove: 19.5,
+	ready: 19.62,
+	agentNotice: 19.95,
+	claim: 20.8,
+	claimed: 21.25,
+	done: 21.9,
+	completed: 22.7,
+	pushBanner: [23.0, 23.6],
+	selStart: 23.9,
+	selEnd: 24.65,
+	whip2: [25.2, 25.8],
+	composeType: [26.0, 26.7],
+	composed: 26.9,
+	focusType: [27.7, 28.05],
+	focused: 28.25,
+	presentType: [28.9, 29.6],
+	presented: 29.8,
+	whip3: [29.8, 30.4],
+	uiOut: 32.0,
+	outro: 32.25,
+	outroSwap: 35.1,
+}
+
+export const TYPED = 'on staging'
+export const typeTimes = Array.from({ length: TYPED.length }, (_, i) => T.typeStart + ((T.typeEnd - T.typeStart) * i) / TYPED.length)
