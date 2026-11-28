@@ -22,9 +22,10 @@ arguments for usage.
 - **Open the UI:** `board open` opens or focuses `http://127.0.0.1:4101` (`board open --vb` for
   the stock Vercel Board inspector at `http://127.0.0.1:4100`).
 - **Register fallback lead pane:** `board lead` records `$HC_TERMINAL_ID` in `~/.local/state/board/lead`.
-- **Track active work:** `board track <key> <todo|doing|waiting|blocked|done> "<summary>"`
+- **Track active work:** `board track <key> <todo|doing|waiting|blocked|done> "<summary>" [--attach <file>]...`
   upserts a workstream card in `#work` / **My Work** (auto-captures Herdr pane, repo, branch, and
-  ticket ID).
+  ticket ID). Attach screenshots, videos, or logs via `--attach` whenever marking a card `waiting`
+  for review so the user can inspect them inline.
 - **Queue outward drafts for approval (tool-agnostic):**
   - `board queue issue <key> "<text>" [--action comment|issue|update|status_update] [--url <url>] [--attach <file>]...` (alias: `linear`)
   - `board queue pr "<title>" "<description>" [--branch <b>] [--target main] [--attach <file>]...` (alias: `mr`)

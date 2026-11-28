@@ -18,6 +18,7 @@ interface DetailPaneProps {
 	onApprove: (id: string) => Promise<void>
 	onCancel: (id: string) => Promise<void>
 	onReopen: (id: string) => Promise<void>
+	onWorkStatus: (id: string, status: string) => Promise<void>
 	onReply: (id: string, text: string) => Promise<void>
 	onReact: (id: string, emoji: string, remove: boolean) => Promise<void>
 	replyInputRef: React.RefObject<HTMLTextAreaElement | null>
@@ -95,6 +96,7 @@ export function DetailPane({
 	onApprove,
 	onCancel,
 	onReopen,
+	onWorkStatus,
 	onReply,
 	onReact,
 	replyInputRef,
@@ -129,6 +131,9 @@ export function DetailPane({
 
 	const task = root.task
 	const state = task?.state
+	const isWork = root.channel === 'work' && !task
+	const workStatus = isWork ? (root.labels?.status ?? (typeof root.blocks?.[0]?.data?.status === 'string' ? root.blocks[0].data.status : undefined)) : undefined
+	const headerState = state ?? workStatus
 	const isEditableDraft = root.channel.startsWith('outbox/') && state === 'blocked'
 	const cleanOriginal = stripSchemaBlocks(root.text)
 	const draftDirty = draftBody.trim() !== cleanOriginal.trim()
@@ -181,7 +186,7 @@ export function DetailPane({
 				</span>
 				<span style={{ color: 'var(--faint)' }}>/</span>
 				<span className="pill">{badgeIdOf(root)}</span>
-				{state && <span className={`pill ${stateTone(state)}`}>{state}</span>}
+				{headerState && <span className={`pill ${stateTone(headerState)}`}>{headerState}</span>}
 				{blockPane && (
 					<span className={`pill ${paneInfo?.live ? 'good' : ''}`}>
 						<span className={`live-dot ${paneInfo?.live ? '' : 'offline'}`} />
@@ -228,6 +233,18 @@ export function DetailPane({
 
 					{state === 'failed' && (
 						<Button className="btn" onClick={() => onReopen(root.id)}>
+							Reopen
+						</Button>
+					)}
+
+					{isWork && workStatus !== 'done' && (
+						<Button className="btn approve" onClick={() => onWorkStatus(root.id, 'done')}>
+							Mark done
+						</Button>
+					)}
+
+					{isWork && workStatus === 'done' && (
+						<Button className="btn" onClick={() => onWorkStatus(root.id, 'doing')}>
 							Reopen
 						</Button>
 					)}
@@ -341,7 +358,13 @@ export function DetailPane({
 						/>
 					)}
 
-					<AttachmentGallery attachments={root.attachments} />
+					<AttachmentGallery
+						attachments={
+							root.attachments?.length
+								? root.attachments
+								: [...replies].reverse().find((r) => r.attachments?.length)?.attachments ?? []
+						}
+					/>
 
 					<div className="replies">
 						<div className="att-label">

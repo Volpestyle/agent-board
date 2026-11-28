@@ -290,6 +290,16 @@ export function App() {
 		}
 	}, [notify])
 
+	const handleWorkStatus = useCallback(async (id: string, status: string) => {
+		try {
+			const { message } = await api.setWorkStatus(id, status)
+			setMessages((cur) => mergeNewest(cur, [message]))
+			notify(status === 'done' ? `Marked #${id} done` : `Marked #${id} ${status}`)
+		} catch (e) {
+			notify((e as Error).message, true)
+		}
+	}, [notify])
+
 	const handleReply = useCallback(async (id: string, text: string) => {
 		try {
 			const { message } = await api.reply(id, text)
@@ -768,6 +778,7 @@ export function App() {
 							onApprove={handleApprove}
 							onCancel={handleCancel}
 							onReopen={handleReopen}
+							onWorkStatus={handleWorkStatus}
 							onReply={handleReply}
 							onReact={handleReact}
 							replyInputRef={replyInputRef}
@@ -806,6 +817,15 @@ export function App() {
 									>
 										<span>Approve selected (#{selectedRoot.id})</span>
 										<CommandShortcut>a</CommandShortcut>
+									</CommandItem>
+								)}
+								{selectedRoot?.channel === 'work' && !selectedRoot.task && selectedRoot.labels?.status !== 'done' && (
+									<CommandItem
+										className="cmd-item"
+										value="mark-work-done"
+										onSelect={() => { setCmdOpen(false); void handleWorkStatus(selectedRoot.id, 'done') }}
+									>
+										<span>Mark work item done (#{selectedRoot.id})</span>
 									</CommandItem>
 								)}
 								{selectedRoot?.task?.state === 'blocked' && (

@@ -1,8 +1,8 @@
 #!/usr/bin/env -S node --no-warnings
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { execFileSync, spawn } from 'node:child_process'
-import { homedir } from 'node:os'
-import { basename, join } from 'node:path'
+import { homedir, tmpdir } from 'node:os'
+import { basename, extname, join } from 'node:path'
 import { createInterface } from 'node:readline'
 
 const BOARD_URL = process.env.BOARD_URL ?? 'http://127.0.0.1:4100/api/board'
@@ -22,7 +22,7 @@ const CLAIM_PROFILE = 'agent'
 const USAGE = `board status                                    pending approvals, active work, recent alerts, daemon + lead health
 board open [--vb]                               open or focus the board UI in Herdr Browser (--vb for stock inspector)
 board lead                                      register this Herdr pane as fallback lead for board events
-board track <key> <todo|doing|waiting|blocked|done> <summary> [--title <t>] [--ticket <id>] [--mr <ref>] [--url <u>] [--as <p>]
+board track <key> <todo|doing|waiting|blocked|done> <summary> [--title <t>] [--ticket <id>] [--mr <ref>] [--url <u>] [--attach <f>]... [--as <p>]
 board queue issue <id> <text> [--action comment|issue|update|status_update] [--parent <id>] [--attach <f>]... [--as <p>]
 board queue pr <title> <description> [--branch <b>] [--target <t>] [--repo <r>] [--ticket <id>] [--worktree <d>] [--head <sha>] [--draft] [--attach <f>]... [--as <p>]
 board queue chat <channel> <text> [--thread <url>] [--mode post|copy] [--attach <f>]... [--as <p>]
@@ -108,13 +108,61 @@ function withBlock(markdown, schema, data) {
 	return `${markdown.trim()}\n\n\`\`\`json#${schema}\n${JSON.stringify(clean, null, 2)}\n\`\`\``
 }
 
+const MAX_INLINE_BYTES = Math.floor(3.8 * 1024 * 1024)
+
+function withPreparedAttachments(files, fn) {
+	const temps = []
+	const prepared = []
+	try {
+		for (const file of files ?? []) {
+			if (!existsSync(file)) {
+				prepared.push(file)
+				continue
+			}
+			const size = statSync(file).size
+			const ext = extname(file).toLowerCase()
+			if (size <= MAX_INLINE_BYTES || !['.mp4', '.mov', '.webm'].includes(ext)) {
+				prepared.push(file)
+				continue
+			}
+			const dir = mkdtempSync(join(tmpdir(), 'board-att-'))
+			temps.push(dir)
+			const out = join(dir, `${basename(file, ext)}.mp4`)
+			let compressed = false
+			for (const [scale, crf] of [['scale=-2:720', '24'], ['scale=-2:540', '30']]) {
+				try {
+					execFileSync('ffmpeg', [
+						'-v', 'error', '-y', '-i', file,
+						'-vf', scale, '-c:v', 'libx264', '-crf', crf, '-preset', 'veryfast',
+						'-c:a', 'aac', '-b:a', '96k', '-movflags', '+faststart', out,
+					], { stdio: 'ignore' })
+					if (existsSync(out) && statSync(out).size <= MAX_INLINE_BYTES) {
+						compressed = true
+						break
+					}
+				} catch {
+					break
+				}
+			}
+			prepared.push(compressed ? out : file)
+		}
+		return fn(prepared)
+	} finally {
+		for (const dir of temps) {
+			try { rmSync(dir, { recursive: true, force: true }) } catch {}
+		}
+	}
+}
+
 function queueTask({ channel, profile, labels, attachments, markdown, schema, data, holdReason }) {
-	const postArgs = ['post', channel, '--as', profile]
-	for (const [k, v] of Object.entries(labels)) if (v) postArgs.push('--label', `${k}=${v}`)
-	for (const file of attachments) postArgs.push('--attach', file)
-	postArgs.push('-')
-	const body = withBlock(markdown, schema, data)
-	const id = vb(postArgs, { input: body })
+	const id = withPreparedAttachments(attachments, (files) => {
+		const postArgs = ['post', channel, '--as', profile]
+		for (const [k, v] of Object.entries(labels)) if (v) postArgs.push('--label', `${k}=${v}`)
+		for (const file of files) postArgs.push('--attach', file)
+		postArgs.push('-')
+		const body = withBlock(markdown, schema, data)
+		return vb(postArgs, { input: body })
+	})
 	vb(['tasks', 'create', id, '--for', CLAIM_PROFILE, '--as', profile])
 	vb(['tasks', 'block', id, holdReason, '--kind', 'awaiting_approval', '--as', profile])
 	return id
@@ -207,12 +255,12 @@ function queue(argv) {
 const WORK_STATUSES = new Set(['todo', 'doing', 'waiting', 'blocked', 'done'])
 
 function trackWork(argv) {
-	const { pos, opt } = parseFlags(argv, new Set(['title', 'ticket', 'mr', 'url', 'as', 'pane', 'branch', 'repo', 'worktree']))
+	const { pos, opt } = parseFlags(argv, new Set(['title', 'ticket', 'mr', 'url', 'as', 'pane', 'branch', 'repo', 'worktree']), new Set(['attach']))
 	const [rawKey, rawStatus, ...words] = pos
 	const summary = words.join(' ').trim()
 	const status = rawStatus?.toLowerCase()
 	if (!rawKey || !WORK_STATUSES.has(status) || !summary) {
-		die('usage: board track <key> <todo|doing|waiting|blocked|done> <summary> [--title <t>] [--ticket <id>] [--mr <ref>] [--url <u>] [--as <p>]')
+		die('usage: board track <key> <todo|doing|waiting|blocked|done> <summary> [--title <t>] [--ticket <id>] [--mr <ref>] [--url <u>] [--attach <f>]... [--as <p>]')
 	}
 	const key = rawKey.toLowerCase().replace(/[^a-z0-9-]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 48)
 	const cwd = process.cwd()
@@ -262,18 +310,26 @@ function trackWork(argv) {
 		if (data.ticket) labelArgs.push(`ticket=${data.ticket}`)
 		if (data.repo) labelArgs.push(`repo=${data.repo}`)
 		vb(labelArgs)
-		if (prevStatus !== status) {
-			vb(['reply', existing.id, '--as', profile, `[${status}] ${summary}`])
+		if (prevStatus !== status || opt.attach.length > 0) {
+			withPreparedAttachments(opt.attach, (files) => {
+				const replyArgs = ['reply', existing.id, '--as', profile]
+				for (const file of files) replyArgs.push('--attach', file)
+				replyArgs.push(`[${status}] ${summary}`)
+				vb(replyArgs)
+			})
 		}
 		console.log(`updated #${existing.id} in #work (${key} -> ${status})`)
 		return
 	}
 
-	const postArgs = ['post', 'work', '--as', profile, '--label', `key=${key}`, '--label', `status=${status}`]
-	if (data.ticket) postArgs.push('--label', `ticket=${data.ticket}`)
-	if (data.repo) postArgs.push('--label', `repo=${data.repo}`)
-	postArgs.push('-')
-	const id = vb(postArgs, { input: body })
+	const id = withPreparedAttachments(opt.attach, (files) => {
+		const postArgs = ['post', 'work', '--as', profile, '--label', `key=${key}`, '--label', `status=${status}`]
+		if (data.ticket) postArgs.push('--label', `ticket=${data.ticket}`)
+		if (data.repo) postArgs.push('--label', `repo=${data.repo}`)
+		for (const file of files) postArgs.push('--attach', file)
+		postArgs.push('-')
+		return vb(postArgs, { input: body })
+	})
 	console.log(`tracked #${id} in #work (${key} -> ${status})`)
 }
 
@@ -298,12 +354,14 @@ function postAlert(argv) {
 		if (recent) existingId = recent.message.id
 	} catch {}
 
-	const args = existingId
-		? ['reply', existingId, '--as', 'watchdog']
-		: ['post', 'alerts', '--as', 'watchdog', '--label', `monitor=${monitorId}`, '--label', `severity=${severity.toLowerCase()}`, '--label', `verdict=${verdict.toLowerCase()}`]
-	for (const file of opt.attach) args.push('--attach', file)
-	args.push('-')
-	const id = vb(args, { input: body })
+	const id = withPreparedAttachments(opt.attach, (files) => {
+		const args = existingId
+			? ['reply', existingId, '--as', 'watchdog']
+			: ['post', 'alerts', '--as', 'watchdog', '--label', `monitor=${monitorId}`, '--label', `severity=${severity.toLowerCase()}`, '--label', `verdict=${verdict.toLowerCase()}`]
+		for (const file of files) args.push('--attach', file)
+		args.push('-')
+		return vb(args, { input: body })
+	})
 	console.log(existingId ? `updated alert thread #${existingId} (reply #${id})` : `posted alert #${id} in #alerts`)
 }
 
@@ -633,10 +691,13 @@ else if (cmd === 'claim') {
 	const [id, ...words] = pos
 	const text = words.join(' ').trim()
 	if (!id || (!text && !opt.attach.length)) die('usage: board reply <id> <text> [--attach <file>]... [--as <profile>]')
-	const args = ['reply', id, '--as', opt.as ?? defaultProfile()]
-	for (const f of opt.attach) args.push('--attach', f)
-	if (text) args.push(text)
-	console.log(`replied #${vb(args)}`)
+	const idOut = withPreparedAttachments(opt.attach, (files) => {
+		const args = ['reply', id, '--as', opt.as ?? defaultProfile()]
+		for (const f of files) args.push('--attach', f)
+		if (text) args.push(text)
+		return vb(args)
+	})
+	console.log(`replied #${idOut}`)
 } else if (cmd === 'read') {
 	console.log(vb(['read', ...rest]))
 } else if (cmd === 'ui') {

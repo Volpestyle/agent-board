@@ -68,10 +68,13 @@ export function authorName(m: BoardMessage): string {
 
 export function stateTone(state?: string): string {
 	switch (state) {
-		case 'blocked': return 'fix'
+		case 'blocked':
+		case 'waiting': return 'fix'
 		case 'ready': return 'question'
-		case 'claimed': return 'decision'
-		case 'completed': return 'good'
+		case 'claimed':
+		case 'doing': return 'decision'
+		case 'completed':
+		case 'done': return 'good'
 		case 'failed': return 'blocker'
 		default: return ''
 	}

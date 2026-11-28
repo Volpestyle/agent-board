@@ -145,17 +145,39 @@ async function handleApi(req, res, url) {
 	}
 
 	const attMatch = path.match(/^\/ui-api\/attachments\/([^/]+)$/)
-	if (req.method === 'GET' && attMatch) {
+	if ((req.method === 'GET' || req.method === 'HEAD') && attMatch) {
 		const id = decodeURIComponent(attMatch[1])
 		const file = await b.download(id)
-		const ct = file.type || MIME[extname(file.name ?? '').toLowerCase()] || 'application/octet-stream'
+		const headerCt = file.headers?.get?.('content-type')
+		const rawType = typeof file.type === 'string' && file.type.includes('/') ? file.type : ''
+		const ct = headerCt || rawType || MIME[extname(file.name ?? '').toLowerCase()] || 'application/octet-stream'
 		const buf = Buffer.from(await file.arrayBuffer())
+		const range = req.headers.range
+		if (range) {
+			const m = range.match(/^bytes=(\d*)-(\d*)$/)
+			if (m) {
+				const start = m[1] ? Number(m[1]) : 0
+				const end = m[2] ? Math.min(Number(m[2]), buf.length - 1) : buf.length - 1
+				if (start >= 0 && start <= end && start < buf.length) {
+					const chunk = buf.subarray(start, end + 1)
+					res.writeHead(206, {
+						'content-type': ct,
+						'content-range': `bytes ${start}-${end}/${buf.length}`,
+						'accept-ranges': 'bytes',
+						'content-length': chunk.length,
+						'cache-control': 'private, max-age=300',
+					})
+					return res.end(req.method === 'HEAD' ? undefined : chunk)
+				}
+			}
+		}
 		res.writeHead(200, {
 			'content-type': ct,
+			'accept-ranges': 'bytes',
 			'content-length': buf.length,
 			'cache-control': 'private, max-age=300',
 		})
-		return res.end(buf)
+		return res.end(req.method === 'HEAD' ? undefined : buf)
 	}
 
 	if (req.method === 'GET' && path === '/ui-api/stream') {
@@ -233,6 +255,35 @@ async function handleApi(req, res, url) {
 		if (typeof body.text !== 'string' || !body.text.trim()) return json(res, 400, { error: 'text required' })
 		const m = await b.edit(decodeURIComponent(editMatch[1]), body.text)
 		return json(res, 200, { message: m })
+	}
+
+	const workStatusMatch = path.match(/^\/ui-api\/work\/([^/]+)\/status$/)
+	if (req.method === 'POST' && workStatusMatch) {
+		const id = decodeURIComponent(workStatusMatch[1])
+		const body = await readJson(req)
+		const status = String(body.status ?? '').toLowerCase()
+		if (!['todo', 'doing', 'waiting', 'blocked', 'done'].includes(status)) {
+			return json(res, 400, { error: 'invalid work status' })
+		}
+		const current = await b.thread(id, { limit: 1 })
+		const msg = current?.message
+		if (!msg) return json(res, 404, { error: 'work item not found' })
+		const blockRegex = /```json#work-item@(\d+)\n([\s\S]*?)\n```/
+		if (blockRegex.test(msg.text ?? '')) {
+			const nextText = msg.text.replace(blockRegex, (full, ver, raw) => {
+				try {
+					const parsed = JSON.parse(raw)
+					parsed.status = status
+					return `\`\`\`json#work-item@${ver}\n${JSON.stringify(parsed, null, 2)}\n\`\`\``
+				} catch {
+					return full
+				}
+			})
+			if (nextText !== msg.text) await b.edit(id, nextText)
+		}
+		await b.label(id, { set: { status } })
+		const updated = await b.thread(id, { limit: 1 })
+		return json(res, 200, { message: updated.message })
 	}
 
 	const delMatch = path.match(/^\/ui-api\/messages\/([^/]+)\/delete$/)
