@@ -872,6 +872,70 @@ a:hover { text-decoration-color: var(--soft); }
   display: flex;
   flex-direction: column;
   gap: 8px;
+  transition: border-color 120ms ease, background 120ms ease;
+}
+.composer.drag-over {
+  border-color: var(--accent);
+  background: color-mix(in srgb, var(--accent) 8%, var(--pane));
+}
+
+.composer-att-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.composer-att-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 4px 8px;
+  border-radius: 7px;
+  border: 1px solid var(--line);
+  background: var(--bg);
+  font-size: 12px;
+  max-width: 240px;
+}
+.composer-att-chip.error {
+  border-color: var(--blocker);
+}
+
+.composer-att-thumb {
+  width: 22px;
+  height: 22px;
+  border-radius: 4px;
+  object-fit: cover;
+  flex-shrink: 0;
+}
+
+.composer-att-name {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--text);
+}
+
+.composer-att-meta {
+  color: var(--faint);
+  font-size: 11px;
+  flex-shrink: 0;
+}
+
+.composer-att-remove {
+  border: 0;
+  background: transparent;
+  color: var(--faint);
+  cursor: pointer;
+  padding: 0 2px;
+  font-size: 14px;
+  line-height: 1;
+}
+.composer-att-remove:hover { color: var(--text); }
+
+.composer-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
 }
 
 .composer textarea {

@@ -1,10 +1,10 @@
 #!/usr/bin/env -S node --no-warnings
 import { createHash } from 'node:crypto'
 import { execFileSync } from 'node:child_process'
-import { existsSync, readFileSync, statSync } from 'node:fs'
+import { existsSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { createServer } from 'node:http'
-import { homedir } from 'node:os'
-import { extname, join, normalize } from 'node:path'
+import { homedir, tmpdir } from 'node:os'
+import { basename, extname, join, normalize } from 'node:path'
 import { board } from '@vercel/board'
 
 const PORT = Number(process.env.BOARD_UI_PORT ?? 4101)
@@ -66,6 +66,56 @@ function livePanes() {
 		return out
 	} catch {
 		return {}
+	}
+}
+
+function readRaw(req, maxBytes = 40 * 1024 * 1024) {
+	return new Promise((resolve, reject) => {
+		const chunks = []
+		let total = 0
+		req.on('data', (c) => {
+			total += c.length
+			if (total > maxBytes) {
+				reject(Object.assign(new Error('file too large (max 40 MB)'), { status: 413 }))
+				req.destroy()
+				return
+			}
+			chunks.push(c)
+		})
+		req.on('end', () => resolve(Buffer.concat(chunks)))
+		req.on('error', reject)
+	})
+}
+
+const MAX_INLINE_BYTES = Math.floor(3.8 * 1024 * 1024)
+
+function shrinkIfNeeded(buf, name, contentType) {
+	if (buf.length <= MAX_INLINE_BYTES) return { buf, name, type: contentType }
+	const ext = extname(name).toLowerCase()
+	const isVideo = contentType.startsWith('video/') || ['.mp4', '.mov', '.webm'].includes(ext)
+	if (!isVideo) return { buf, name, type: contentType }
+	const dir = mkdtempSync(join(tmpdir(), 'board-ui-att-'))
+	try {
+		const src = join(dir, `in${ext || '.mp4'}`)
+		const out = join(dir, `${basename(name, ext) || 'video'}.mp4`)
+		writeFileSync(src, buf)
+		for (const [scale, crf] of [['scale=-2:720', '24'], ['scale=-2:540', '30']]) {
+			try {
+				execFileSync('ffmpeg', [
+					'-v', 'error', '-y', '-i', src,
+					'-vf', scale, '-c:v', 'libx264', '-crf', crf, '-preset', 'veryfast',
+					'-c:a', 'aac', '-b:a', '96k', '-movflags', '+faststart', out,
+				], { stdio: 'ignore' })
+				if (existsSync(out) && statSync(out).size <= MAX_INLINE_BYTES) {
+					return { buf: readFileSync(out), name: basename(out), type: 'video/mp4' }
+				}
+			} catch {
+				break
+			}
+		}
+		return { buf, name, type: contentType }
+	} finally {
+		try { rmSync(dir, { recursive: true, force: true }) } catch {}
 	}
 }
 
@@ -233,11 +283,26 @@ async function handleApi(req, res, url) {
 		return json(res, 200, { message: m })
 	}
 
+	if (req.method === 'POST' && path === '/ui-api/attachments') {
+		const rawName = decodeURIComponent(String(req.headers['x-file-name'] ?? 'attachment.bin'))
+		const safeName = basename(rawName).replace(/[^a-zA-Z0-9._-]+/g, '_') || 'attachment.bin'
+		const reqCt = String(req.headers['content-type'] ?? '').split(';')[0].trim()
+		const ct = reqCt && reqCt !== 'application/octet-stream' ? reqCt : MIME[extname(safeName).toLowerCase()] || 'application/octet-stream'
+		const raw = await readRaw(req)
+		if (!raw.length) return json(res, 400, { error: 'empty file' })
+		const prepared = shrinkIfNeeded(raw, safeName, ct)
+		const att = await b.upload({ data: new Uint8Array(prepared.buf), name: prepared.name, type: prepared.type })
+		return json(res, 200, { attachment: att })
+	}
+
 	const replyMatch = path.match(/^\/ui-api\/threads\/([^/]+)\/reply$/)
 	if (req.method === 'POST' && replyMatch) {
 		const body = await readJson(req)
-		if (!body.text || !String(body.text).trim()) return json(res, 400, { error: 'text required' })
-		const m = await b.reply(decodeURIComponent(replyMatch[1]), String(body.text))
+		const text = typeof body.text === 'string' ? body.text : ''
+		const attachments = Array.isArray(body.attachments) ? body.attachments.map(String).filter(Boolean) : []
+		if (!text.trim() && !attachments.length) return json(res, 400, { error: 'text or attachment required' })
+		const input = attachments.length ? { text, attachments } : text
+		const m = await b.reply(decodeURIComponent(replyMatch[1]), input)
 		return json(res, 200, { message: m })
 	}
 

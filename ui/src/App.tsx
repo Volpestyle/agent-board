@@ -300,9 +300,9 @@ export function App() {
 		}
 	}, [notify])
 
-	const handleReply = useCallback(async (id: string, text: string) => {
+	const handleReply = useCallback(async (id: string, text: string, attachments?: string[]) => {
 		try {
-			const { message } = await api.reply(id, text)
+			const { message } = await api.reply(id, text, attachments)
 			setThreadReplies((cur) => {
 				const list = cur[id] ?? []
 				if (list.some((x) => x.id === message.id)) return cur
@@ -311,6 +311,16 @@ export function App() {
 			notify('Reply sent')
 		} catch (e) {
 			notify((e as Error).message, true)
+		}
+	}, [notify])
+
+	const handleUpload = useCallback(async (file: File) => {
+		try {
+			const { attachment } = await api.upload(file)
+			return attachment
+		} catch (e) {
+			notify(`Upload failed: ${(e as Error).message}`, true)
+			throw e
 		}
 	}, [notify])
 
@@ -780,6 +790,7 @@ export function App() {
 							onReopen={handleReopen}
 							onWorkStatus={handleWorkStatus}
 							onReply={handleReply}
+							onUpload={handleUpload}
 							onReact={handleReact}
 							replyInputRef={replyInputRef}
 						/>

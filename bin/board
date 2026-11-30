@@ -33,6 +33,7 @@ board done <id> <result>                        mark a claimed task completed an
 board fail <id> <reason>                        mark a claimed task failed
 board reply <id> <text> [--attach <f>]... [--as <p>]
 board read [channel|id]                         read board threads or one thread
+board download <attachment-id> [path]           save a board attachment locally
 board ui <tools|snapshot|view|show|filter|act>  drive the open board tab via WebMCP
 board watch                                     tail board events and route your approvals/replies to Herdr panes`
 
@@ -540,6 +541,25 @@ function deliverToPane(pane, text) {
 	execFileSync(HC, ['send', pane, text], { stdio: 'pipe' })
 }
 
+function downloadReplyAttachments(reply) {
+	const atts = reply?.attachments ?? []
+	if (!atts.length) return []
+	const mediaDir = join(STATE, 'media')
+	mkdirSync(mediaDir, { recursive: true })
+	const saved = []
+	for (const a of atts) {
+		const safeName = basename(String(a.name || 'file')).replace(/[^a-zA-Z0-9._-]+/g, '_') || 'file'
+		const dest = join(mediaDir, `${a.id}-${safeName}`)
+		try {
+			vb(['download', a.id, dest])
+			saved.push({ id: a.id, name: a.name, type: a.type, path: dest })
+		} catch {
+			saved.push({ id: a.id, name: a.name, type: a.type, path: null })
+		}
+	}
+	return saved
+}
+
 function handleEvent(ev) {
 	if (!isHumanEvent(ev)) return false
 
@@ -584,7 +604,12 @@ function handleEvent(ev) {
 			return false
 		}
 		const snippet = (reply.text ?? '').replace(/\s+/g, ' ').trim().slice(0, 300)
-		const msg = `[board] User replied on #${reply.re} (#${reply.channel}): "${snippet}"\nRead the full thread with \`board read ${reply.re}\` and revise or reply via \`board reply ${reply.re} "..."\`.`
+		const savedAtts = downloadReplyAttachments(reply)
+		const textPart = snippet ? `: "${snippet}"` : ` (${savedAtts.length} attachment${savedAtts.length === 1 ? '' : 's'})`
+		const attPart = savedAtts.length
+			? `\nAttachments:\n${savedAtts.map((a) => `- ${a.path ?? `board download ${a.id}`} (${a.type || a.name})`).join('\n')}`
+			: ''
+		const msg = `[board] User replied on #${reply.re} (#${reply.channel})${textPart}${attPart}\nRead the full thread with \`board read ${reply.re}\` and revise or reply via \`board reply ${reply.re} "..."\`.`
 		deliverToPane(target.pane, msg)
 		console.log(new Date().toISOString(), `delivered reply #${reply.id} (root #${reply.re}) -> ${target.pane}`)
 		return true
@@ -704,6 +729,10 @@ else if (cmd === 'claim') {
 	console.log(`replied #${idOut}`)
 } else if (cmd === 'read') {
 	console.log(vb(['read', ...rest]))
+} else if (cmd === 'download') {
+	const [attId, outPath] = rest
+	if (!attId) die('usage: board download <attachment-id> [path]')
+	console.log(vb(['download', attId, ...(outPath ? [outPath] : [])]))
 } else if (cmd === 'ui') {
 	uiCommand(rest)
 } else if (cmd === 'watch') {

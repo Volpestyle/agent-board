@@ -1,9 +1,21 @@
 import { useEffect, useRef, useState } from 'react'
 import { Button } from '@ui-sdk/react/button'
 import { Textarea } from '@ui-sdk/react/textarea'
-import { ageOf, authorName, badgeIdOf, mergeWithSchemaBlocks, renderMarkdown, stateTone, stripSchemaBlocks, titleOf } from '../format'
-import type { BoardMessage, PaneInfo } from '../types'
+import { api } from '../api'
+import { ageOf, authorName, badgeIdOf, formatBytes, mergeWithSchemaBlocks, renderMarkdown, stateTone, stripSchemaBlocks, titleOf } from '../format'
+import type { BoardAttachment, BoardMessage, PaneInfo } from '../types'
 import { AttachmentGallery } from './AttachmentGallery'
+
+type PendingAttachment = {
+	localId: string
+	name: string
+	type: string
+	size: number
+	previewUrl?: string
+	uploaded?: BoardAttachment
+	uploading: boolean
+	error?: string
+}
 
 interface DetailPaneProps {
 	root: BoardMessage | null
@@ -19,7 +31,8 @@ interface DetailPaneProps {
 	onCancel: (id: string) => Promise<void>
 	onReopen: (id: string) => Promise<void>
 	onWorkStatus: (id: string, status: string) => Promise<void>
-	onReply: (id: string, text: string) => Promise<void>
+	onReply: (id: string, text: string, attachments?: string[]) => Promise<void>
+	onUpload: (file: File) => Promise<BoardAttachment>
 	onReact: (id: string, emoji: string, remove: boolean) => Promise<void>
 	replyInputRef: React.RefObject<HTMLTextAreaElement | null>
 }
@@ -98,19 +111,30 @@ export function DetailPane({
 	onReopen,
 	onWorkStatus,
 	onReply,
+	onUpload,
 	onReact,
 	replyInputRef,
 }: DetailPaneProps) {
 	const [sending, setSending] = useState(false)
 	const [savingDraft, setSavingDraft] = useState(false)
 	const [draftBody, setDraftBody] = useState('')
+	const [pendingFiles, setPendingFiles] = useState<PendingAttachment[]>([])
+	const [dragOver, setDragOver] = useState(false)
 	const scrollRef = useRef<HTMLDivElement>(null)
 	const draftInputRef = useRef<HTMLTextAreaElement>(null)
+	const fileInputRef = useRef<HTMLInputElement>(null)
 
 	useEffect(() => {
 		setDraftBody(root ? stripSchemaBlocks(root.text) : '')
 		onEditingDraftChange(false)
 	}, [root?.id, root?.revision, onEditingDraftChange])
+
+	useEffect(() => {
+		setPendingFiles((prev) => {
+			for (const p of prev) if (p.previewUrl) URL.revokeObjectURL(p.previewUrl)
+			return []
+		})
+	}, [root?.id])
 
 	useEffect(() => {
 		if (editingDraft) {
@@ -167,12 +191,72 @@ export function DetailPane({
 		await onApprove(root.id)
 	}
 
+	async function queueFiles(fileList: FileList | File[]) {
+		const files = Array.from(fileList).filter((f) => f && f.size > 0)
+		if (!files.length) return
+		for (const rawFile of files) {
+			const extFromType = rawFile.type?.startsWith('image/') ? `.${rawFile.type.split('/')[1].replace('jpeg', 'jpg')}` : ''
+			const needsName = !rawFile.name || rawFile.name === 'image.png' || rawFile.name === 'blob'
+			const name = needsName ? `pasted-${Date.now().toString(36)}${extFromType || '.png'}` : rawFile.name
+			const file = needsName ? new File([rawFile], name, { type: rawFile.type || 'image/png' }) : rawFile
+			const localId = `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`
+			const previewUrl = file.type.startsWith('image/') ? URL.createObjectURL(file) : undefined
+			setPendingFiles((cur) => [...cur, { localId, name: file.name, type: file.type, size: file.size, previewUrl, uploading: true }])
+			try {
+				const uploaded = await onUpload(file)
+				setPendingFiles((cur) =>
+					cur.map((item) => (item.localId === localId ? { ...item, uploaded, uploading: false, name: uploaded.name, size: uploaded.size ?? item.size } : item)),
+				)
+			} catch (e) {
+				setPendingFiles((cur) =>
+					cur.map((item) => (item.localId === localId ? { ...item, uploading: false, error: (e as Error).message } : item)),
+				)
+			}
+		}
+	}
+
+	function removePendingFile(localId: string) {
+		setPendingFiles((cur) => {
+			const target = cur.find((x) => x.localId === localId)
+			if (target?.previewUrl) URL.revokeObjectURL(target.previewUrl)
+			return cur.filter((x) => x.localId !== localId)
+		})
+	}
+
+	function handleComposerPaste(e: React.ClipboardEvent) {
+		const items = Array.from(e.clipboardData?.items ?? [])
+		const pastedFiles = items
+			.filter((it) => it.kind === 'file')
+			.map((it) => it.getAsFile())
+			.filter((f): f is File => Boolean(f))
+		if (pastedFiles.length > 0) {
+			e.preventDefault()
+			void queueFiles(pastedFiles)
+		}
+	}
+
+	function handleComposerDrop(e: React.DragEvent) {
+		e.preventDefault()
+		setDragOver(false)
+		if (e.dataTransfer?.files?.length) {
+			void queueFiles(e.dataTransfer.files)
+		}
+	}
+
+	const uploadingAny = pendingFiles.some((f) => f.uploading)
+	const uploadedIds = pendingFiles.map((f) => f.uploaded?.id).filter((x): x is string => Boolean(x))
+	const canSendReply = Boolean(root) && !sending && !uploadingAny && (Boolean(replyDraft.trim()) || uploadedIds.length > 0)
+
 	async function sendReply() {
-		if (!root || !replyDraft.trim() || sending) return
+		if (!root || !canSendReply) return
 		setSending(true)
 		try {
-			await onReply(root.id, replyDraft.trim())
+			await onReply(root.id, replyDraft.trim(), uploadedIds)
 			onReplyDraftChange('')
+			setPendingFiles((prev) => {
+				for (const p of prev) if (p.previewUrl) URL.revokeObjectURL(p.previewUrl)
+				return []
+			})
 		} finally {
 			setSending(false)
 		}
@@ -386,28 +470,87 @@ export function DetailPane({
 							</div>
 						))}
 
-						<div className="composer">
+						<div
+							className={`composer${dragOver ? ' drag-over' : ''}`}
+							onPaste={handleComposerPaste}
+							onDragOver={(e) => {
+								if (e.dataTransfer?.types?.includes('Files')) {
+									e.preventDefault()
+									setDragOver(true)
+								}
+							}}
+							onDragLeave={(e) => {
+								if (!e.currentTarget.contains(e.relatedTarget as Node | null)) setDragOver(false)
+							}}
+							onDrop={handleComposerDrop}
+						>
 							<Textarea
 								ref={replyInputRef}
 								aria-label="Reply to thread"
-								placeholder="Reply to thread or ask the agent to revise this draft..."
+								placeholder="Reply to thread, paste screenshots (⌘V), or drop files..."
 								value={replyDraft}
 								onValueChange={(v) => onReplyDraftChange(v)}
 								autoResize
 								submitShortcut="mod+enter"
 								onSubmit={() => { void sendReply() }}
 							/>
+							{pendingFiles.length > 0 && (
+								<div className="composer-att-row">
+									{pendingFiles.map((f) => (
+										<div className={`composer-att-chip${f.error ? ' error' : ''}`} key={f.localId} title={f.error || f.name}>
+											{(f.previewUrl || (f.uploaded && f.type.startsWith('image/'))) && (
+												<img
+													className="composer-att-thumb"
+													src={f.previewUrl ?? api.attachmentUrl(f.uploaded!.id)}
+													alt={f.name}
+												/>
+											)}
+											<span className="composer-att-name">{f.name}</span>
+											<span className="composer-att-meta">
+												{f.uploading ? 'uploading...' : f.error ? 'failed' : formatBytes(f.size)}
+											</span>
+											<button
+												type="button"
+												className="composer-att-remove"
+												aria-label={`Remove ${f.name}`}
+												onClick={() => removePendingFile(f.localId)}
+											>
+												×
+											</button>
+										</div>
+									))}
+								</div>
+							)}
+							<input
+								ref={fileInputRef}
+								type="file"
+								multiple
+								style={{ display: 'none' }}
+								onChange={(e) => {
+									if (e.target.files?.length) void queueFiles(e.target.files)
+									e.target.value = ''
+								}}
+							/>
 							<div className="composer-foot">
 								<span>
 									Replies route back to {paneInfo?.live ? `pane ${blockPane}` : 'your lead pane'}
 								</span>
-								<Button
-									className="btn"
-									disabled={!replyDraft.trim() || sending}
-									onClick={() => sendReply()}
-								>
-									Send <kbd>⌘↵</kbd>
-								</Button>
+								<div className="composer-actions">
+									<Button
+										className="icon-btn"
+										aria-label="Attach files"
+										onClick={() => fileInputRef.current?.click()}
+									>
+										Attach
+									</Button>
+									<Button
+										className="btn"
+										disabled={!canSendReply}
+										onClick={() => sendReply()}
+									>
+										{uploadingAny ? 'Uploading...' : 'Send'} <kbd>⌘↵</kbd>
+									</Button>
+								</div>
 							</div>
 						</div>
 					</div>

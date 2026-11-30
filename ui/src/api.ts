@@ -1,4 +1,4 @@
-import type { BoardEvent, BoardMessage, SnapshotResponse, ThreadResponse } from './types'
+import type { BoardAttachment, BoardEvent, BoardMessage, SnapshotResponse, ThreadResponse } from './types'
 
 async function req<T>(path: string, init?: RequestInit): Promise<T> {
 	const res = await fetch(path, {
@@ -19,7 +19,24 @@ export const api = {
 	unblock: (id: string) => req<{ message: BoardMessage }>(`/ui-api/tasks/${encodeURIComponent(id)}/unblock`, { method: 'POST', body: '{}' }),
 	cancel: (id: string, reason?: string) => req<{ message: BoardMessage }>(`/ui-api/tasks/${encodeURIComponent(id)}/cancel`, { method: 'POST', body: JSON.stringify({ reason }) }),
 	reopen: (id: string) => req<{ message: BoardMessage }>(`/ui-api/tasks/${encodeURIComponent(id)}/reopen`, { method: 'POST', body: '{}' }),
-	reply: (id: string, text: string) => req<{ message: BoardMessage }>(`/ui-api/threads/${encodeURIComponent(id)}/reply`, { method: 'POST', body: JSON.stringify({ text }) }),
+	reply: (id: string, text: string, attachments?: string[]) =>
+		req<{ message: BoardMessage }>(`/ui-api/threads/${encodeURIComponent(id)}/reply`, {
+			method: 'POST',
+			body: JSON.stringify(attachments?.length ? { text, attachments } : { text }),
+		}),
+	upload: async (file: File): Promise<{ attachment: BoardAttachment }> => {
+		const res = await fetch('/ui-api/attachments', {
+			method: 'POST',
+			headers: {
+				'content-type': file.type || 'application/octet-stream',
+				'x-file-name': encodeURIComponent(file.name || 'pasted-file'),
+			},
+			body: file,
+		})
+		const data = await res.json().catch(() => ({}))
+		if (!res.ok) throw new Error(data.error || `HTTP ${res.status}`)
+		return data as { attachment: BoardAttachment }
+	},
 	edit: (id: string, text: string) => req<{ message: BoardMessage }>(`/ui-api/messages/${encodeURIComponent(id)}/edit`, { method: 'POST', body: JSON.stringify({ text }) }),
 	setWorkStatus: (id: string, status: string) => req<{ message: BoardMessage }>(`/ui-api/work/${encodeURIComponent(id)}/status`, { method: 'POST', body: JSON.stringify({ status }) }),
 	react: (id: string, emoji: string, remove = false) => req<{ ok: true }>(`/ui-api/threads/${encodeURIComponent(id)}/react`, { method: 'POST', body: JSON.stringify({ emoji, remove }) }),
