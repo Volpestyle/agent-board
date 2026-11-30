@@ -38,6 +38,9 @@ board watch                                     tail board events and route your
 
 const die = (msg) => (console.error(`board: ${msg}`), process.exit(1))
 
+const TICKET_ID = /(?<!\bP-)\b([A-Z]{2,6}-\d+)\b/
+const TICKET_ID_I = new RegExp(TICKET_ID.source, 'i')
+
 function vb(args, { json = false, input } = {}) {
 	const out = execFileSync(VB, ['--url', BOARD_URL, ...args, ...(json ? ['--json'] : [])], {
 		encoding: 'utf8',
@@ -210,7 +213,7 @@ function queue(argv) {
 		if (!branch || !headSha) die('could not determine git branch/HEAD; pass --branch and --head or run inside a git worktree')
 		const target = opt.target ?? 'main'
 		const repo = opt.repo ?? basename(worktree)
-		const ticket = opt.ticket ?? (branch.match(/\b([A-Z]{2,6}-\d+)\b/i)?.[1]?.toUpperCase() || title.match(/\b([A-Z]{2,6}-\d+)\b/)?.[1])
+		const ticket = opt.ticket ?? (branch.match(TICKET_ID_I)?.[1]?.toUpperCase() || title.match(TICKET_ID)?.[1])
 		const profile = opt.as ?? defaultProfile()
 		const channel = kind === 'mr' ? 'outbox/gitlab' : 'outbox/pr'
 		const labelWord = kind === 'mr' ? 'MR' : 'PR'
@@ -268,9 +271,9 @@ function trackWork(argv) {
 	const branch = opt.branch ?? (worktree ? git(worktree, 'rev-parse', '--abbrev-ref', 'HEAD') || undefined : undefined)
 	const repo = opt.repo ?? (worktree ? basename(worktree) : undefined)
 	const ticket = (opt.ticket
-		?? rawKey.match(/\b([A-Z]{2,6}-\d+)\b/i)?.[1]
-		?? branch?.match(/\b([A-Z]{2,6}-\d+)\b/i)?.[1]
-		?? summary.match(/\b([A-Z]{2,6}-\d+)\b/)?.[1])?.toUpperCase()
+		?? rawKey.match(TICKET_ID_I)?.[1]
+		?? branch?.match(TICKET_ID_I)?.[1]
+		?? summary.match(TICKET_ID)?.[1])?.toUpperCase()
 	const pane = opt.pane ?? process.env.HC_TERMINAL_ID ?? undefined
 	const profile = opt.as ?? defaultProfile()
 
@@ -627,6 +630,7 @@ async function watchLoop() {
 }
 
 function selftest() {
+	console.assert(!'P-ORC-747'.match(TICKET_ID_I) && 'orc-926-x'.match(TICKET_ID_I)?.[1] === 'orc-926', 'ticket id skips Linear project ids')
 	const human = { actor: { kind: 'person' }, payload: { by: { actor: 'local:user:user', profile: null } } }
 	const agent = { actor: { kind: 'agent' }, payload: { by: { actor: 'local:user:user+claude', profile: 'claude' } } }
 	console.assert(isHumanEvent(human) === true, 'human event passes')
