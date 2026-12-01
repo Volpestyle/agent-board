@@ -88,7 +88,12 @@ export function App() {
 				for (const item of list) all.push(unwrap(item))
 			}
 			setMessages((cur) => mergeNewest(cur, all))
-			const chSet = new Set([...DEFAULT_CHANNELS, ...(snap.channels ?? [])])
+			const activeChannels = new Set(all.filter((m) => !m.re && !m.deleted && m.channel).map((m) => m.channel))
+			const chSet = new Set([
+				...DEFAULT_CHANNELS,
+				...(snap.channels ?? []).filter((ch) => activeChannels.has(ch)),
+				...activeChannels,
+			])
 			setChannels([...chSet])
 			setPanes(snap.panes ?? {})
 			if (snap.leadPane !== undefined) setLeadPane(snap.leadPane ?? null)

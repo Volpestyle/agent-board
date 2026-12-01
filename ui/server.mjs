@@ -223,7 +223,7 @@ async function handleApi(req, res, url) {
 			b.tasks.list({ state: 'all', limit: 200 }),
 			b.threads({ limit: 80 }),
 		])
-		const channels = (channelsRes.channels ?? []).map((c) => (typeof c === 'string' ? c : c.channel ?? c.name)).filter(Boolean)
+		const channels = (channelsRes.channels ?? []).map((c) => (typeof c === 'string' ? c : c.path ?? c.channel ?? c.name)).filter(Boolean)
 		const channelMap = {}
 		await Promise.all(channels.map(async (ch) => {
 			try {
