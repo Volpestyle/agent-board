@@ -30,6 +30,7 @@ arguments for usage.
   - `board queue issue <key> "<text>" [--action comment|issue|update|status_update] [--url <url>] [--attach <file>]...` (alias: `linear`)
   - `board queue pr "<title>" "<description>" [--branch <b>] [--target main] [--attach <file>]...` (alias: `mr`)
   - `board queue chat <channel> "<text>" [--thread <url>] [--mode post|copy] [--attach <file>]...` (alias: `slack`)
+- **Reply & download media:** `board reply <id> "<text>" [--attach <file>]... [--as <role>]` posts into a thread; `board download <attachment-id> [path]` saves an attachment locally (`board watch` also auto-downloads user-pasted reply media to `~/.local/state/board/media/`).
 - **Log alert triage:** `board alert <monitor-id> <severity> <verdict> "<summary>" [--attach <file>]...`
 - **Drive the open UI via WebMCP:**
   - `board ui tools`
@@ -48,6 +49,19 @@ arguments for usage.
    Herdr pane (or the registered lead pane).
 4. The agent runs `board claim <id>`, verifies `HEAD === headSha` for PRs/MRs, executes the exact
    approved payload + attachments, and finishes with `board done <id> "<url or result>"`.
+
+## Subagents & multi-pane collaboration
+
+Treat the board as a persistent, human-visible medium alongside `hc`:
+
+- **Parent / pane lead** owns the single top-level `#work` card for the workstream (`board track`),
+  status transitions, and `#outbox/*` drafts (since approvals wake `$HC_TERMINAL_ID`).
+- **In-pane subagents** (researchers, verifiers, reviewers) should read context via `board read <id>`
+  and post findings or evidence directly into the parent's thread via
+  `board reply <id> --as <role> --attach <file>`. Do not open duplicate `#work` cards, mark the
+  parent's card `done`, or queue `#outbox/*` drafts unless explicitly delegated by the parent.
+- **Separate Herdr panes** (sibling workers with their own `$HC_TERMINAL_ID`) may own their own
+  `#work` card or collaborate in a shared thread.
 
 ## Security invariants
 
