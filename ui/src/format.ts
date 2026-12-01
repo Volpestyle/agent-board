@@ -42,6 +42,25 @@ export function badgeIdOf(m: BoardMessage): string {
 	return `#${m.id}`
 }
 
+export function issueUrlFor(ticket: string, issueUrlTemplate?: string): string | undefined {
+	const id = ticket.trim()
+	if (!id || !issueUrlTemplate || /\s/.test(id)) return undefined
+	return issueUrlTemplate.replace('{id}', encodeURIComponent(id))
+}
+
+export function primaryLinkOf(m: BoardMessage, issueUrlTemplate?: string): { ticket?: string; url?: string; ticketHref?: string; href?: string } {
+	const d = m.blocks?.[0]?.data
+	const ticket = typeof d?.ticket === 'string' && d.ticket.trim()
+		? d.ticket.trim()
+		: typeof m.labels?.ticket === 'string' && m.labels.ticket.trim()
+			? m.labels.ticket.trim()
+			: undefined
+	const url = typeof d?.url === 'string' && /^https?:\/\//i.test(d.url.trim()) ? d.url.trim() : undefined
+	const isNewIssue = d?.action === 'issue'
+	const ticketHref = ticket && !isNewIssue ? issueUrlFor(ticket, issueUrlTemplate) : undefined
+	return { ticket, url, ticketHref, href: url ?? ticketHref }
+}
+
 export function ageOf(iso: string): string {
 	const ms = Date.now() - Date.parse(iso)
 	if (Number.isNaN(ms) || ms < 0) return 'now'

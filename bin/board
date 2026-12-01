@@ -655,7 +655,7 @@ async function watchLoop() {
 }
 
 function selftest() {
-	console.assert(!'P-ORC-747'.match(TICKET_ID_I) && 'orc-926-x'.match(TICKET_ID_I)?.[1] === 'orc-926', 'ticket id skips Linear project ids')
+	console.assert(!'P-PROJ-123'.match(TICKET_ID_I) && 'proj-456-x'.match(TICKET_ID_I)?.[1] === 'proj-456', 'ticket id skips project ids')
 	const human = { actor: { kind: 'person' }, payload: { by: { actor: 'local:user:user', profile: null } } }
 	const agent = { actor: { kind: 'agent' }, payload: { by: { actor: 'local:user:user+claude', profile: 'claude' } } }
 	console.assert(isHumanEvent(human) === true, 'human event passes')

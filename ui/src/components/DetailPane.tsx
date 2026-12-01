@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from 'react'
 import { Button } from '@ui-sdk/react/button'
 import { Textarea } from '@ui-sdk/react/textarea'
 import { api } from '../api'
-import { ageOf, authorName, badgeIdOf, formatBytes, mergeWithSchemaBlocks, renderMarkdown, stateTone, stripSchemaBlocks, titleOf } from '../format'
+import { ageOf, authorName, badgeIdOf, formatBytes, mergeWithSchemaBlocks, primaryLinkOf, renderMarkdown, stateTone, stripSchemaBlocks, titleOf } from '../format'
 import type { BoardAttachment, BoardMessage, PaneInfo } from '../types'
 import { AttachmentGallery } from './AttachmentGallery'
 
@@ -58,17 +58,18 @@ function MetadataStrip({
 	const d = block.data
 	const entries: Array<{ k: string; v: string; href?: string; onClick?: () => void }> = []
 
+	const isIssueOutbox = msg.channel === 'outbox/linear' || msg.channel === 'outbox/issues'
+	const link = primaryLinkOf(msg, issueUrlTemplate)
+	const issueHref = isIssueOutbox ? link.href : (link.ticketHref ?? link.href)
+
 	if (typeof d.ticket === 'string' && d.ticket) {
-		const href = typeof d.url === 'string' && d.url
-			? d.url
-			: issueUrlTemplate
-				? issueUrlTemplate.replace('{id}', encodeURIComponent(d.ticket))
-				: undefined
-		entries.push({ k: 'Issue', v: d.ticket, href })
+		entries.push({ k: 'Issue', v: d.ticket, href: issueHref })
 	}
 	if (typeof d.status === 'string' && d.status) entries.push({ k: 'Status', v: d.status })
 	if (typeof d.mr === 'string' && d.mr) entries.push({ k: 'PR / MR', v: d.mr })
-	if (typeof d.url === 'string' && d.url && !d.ticket) entries.push({ k: 'Link', v: d.url, href: d.url })
+	if (link.url && (!d.ticket || link.url !== issueHref)) {
+		entries.push({ k: 'Link', v: link.url.replace(/^https?:\/\//i, ''), href: link.url })
+	}
 	if (typeof d.monitorId === 'string' && d.monitorId) {
 		entries.push({ k: 'Monitor', v: d.monitorId })
 	}
@@ -107,8 +108,8 @@ function MetadataStrip({
 				<div className="prop-item" key={e.k}>
 					<span className="prop-k">{e.k}</span>
 					{e.href ? (
-						<a className="prop-v" href={e.href} target="_blank" rel="noreferrer" title={e.v}>
-							{e.v}
+						<a className="prop-v" href={e.href} target="_blank" rel="noreferrer" title={e.href}>
+							{e.v} ↗
 						</a>
 					) : e.onClick ? (
 						<button type="button" className="prop-v prop-btn" onClick={e.onClick} title={`Focus ${e.v} in Herdr`}>
@@ -120,6 +121,74 @@ function MetadataStrip({
 				</div>
 			))}
 		</div>
+	)
+}
+
+function DetailTitle({
+	root,
+	issueUrlTemplate,
+}: {
+	root: BoardMessage
+	issueUrlTemplate?: string
+}) {
+	const title = titleOf(root)
+	const { ticket, ticketHref, href } = primaryLinkOf(root, issueUrlTemplate)
+	if (!href) return <h1 className="detail-title">{title}</h1>
+
+	const isIssueOutbox = root.channel === 'outbox/linear' || root.channel === 'outbox/issues'
+	if (isIssueOutbox) {
+		return (
+			<h1 className="detail-title">
+				<a className="detail-title-link" href={href} target="_blank" rel="noreferrer" title={href}>
+					{title}
+					<span className="ext-arrow" aria-hidden="true"> ↗</span>
+				</a>
+			</h1>
+		)
+	}
+
+	if (ticket) {
+		const escaped = ticket.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+		const match = new RegExp(`(?<![A-Za-z0-9-])${escaped}(?![A-Za-z0-9-])`, 'i').exec(title)
+		const inlineHref = ticketHref ?? href
+		if (match && inlineHref) {
+			return (
+				<h1 className="detail-title">
+					{title.slice(0, match.index)}
+					<a className="detail-title-link" href={inlineHref} target="_blank" rel="noreferrer" title={inlineHref}>
+						{title.slice(match.index, match.index + match[0].length)}
+						<span className="ext-arrow" aria-hidden="true"> ↗</span>
+					</a>
+					{title.slice(match.index + match[0].length)}
+				</h1>
+			)
+		}
+	}
+
+	return (
+		<h1 className="detail-title">
+			<a className="detail-title-link" href={href} target="_blank" rel="noreferrer" title={href}>
+				{title}
+				<span className="ext-arrow" aria-hidden="true"> ↗</span>
+			</a>
+		</h1>
+	)
+}
+
+function LinkifiedText({ text }: { text: string }) {
+	const parts = text.split(/(https?:\/\/[^\s<>()]+)/g)
+	return (
+		<>
+			{parts.map((part, i) =>
+				/^https?:\/\//i.test(part) ? (
+					<a key={i} href={part} target="_blank" rel="noreferrer">
+						{part}
+					</a>
+				) : (
+					part
+				),
+			)}
+		</>
 	)
 }
 
@@ -296,6 +365,13 @@ export function DetailPane({
 		}
 	}
 
+	const badgeId = badgeIdOf(root)
+	const link = primaryLinkOf(root, issueUrlTemplate)
+	const isIssueOutbox = root.channel === 'outbox/linear' || root.channel === 'outbox/issues'
+	const badgeHref = link.ticket && badgeId === link.ticket
+		? (isIssueOutbox ? link.href : (link.ticketHref ?? link.href))
+		: undefined
+
 	return (
 		<div className="detail-pane" aria-label="Item detail">
 			<div className="detail-head">
@@ -303,7 +379,13 @@ export function DetailPane({
 					#{root.channel}
 				</span>
 				<span style={{ color: 'var(--faint)' }}>/</span>
-				<span className="pill">{badgeIdOf(root)}</span>
+				{badgeHref ? (
+					<a className="pill pill-link" href={badgeHref} target="_blank" rel="noreferrer" title={badgeHref}>
+						{badgeId} ↗
+					</a>
+				) : (
+					<span className="pill">{badgeId}</span>
+				)}
 				{headerState && <span className={`pill ${stateTone(headerState)}`}>{headerState}</span>}
 				{blockPane && (
 					routedPaneId ? (
@@ -384,7 +466,7 @@ export function DetailPane({
 
 			<div className="detail-scroll" ref={scrollRef}>
 				<div className="detail-inner">
-					<h1 className="detail-title">{titleOf(root)}</h1>
+					<DetailTitle root={root} issueUrlTemplate={issueUrlTemplate} />
 					<div className="detail-byline">
 						<span>{authorName(root)}</span>
 						<span>·</span>
@@ -410,7 +492,7 @@ export function DetailPane({
 
 					{state === 'completed' && task?.result && (
 						<div className="done-banner">
-							<strong>Completed:</strong> {task.result}
+							<strong>Completed:</strong> <LinkifiedText text={task.result} />
 						</div>
 					)}
 
