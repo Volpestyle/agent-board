@@ -21,6 +21,8 @@ interface DetailPaneProps {
 	root: BoardMessage | null
 	replies: BoardMessage[]
 	panes: Record<string, PaneInfo>
+	leadPane?: string | null
+	pendingReply?: boolean
 	issueUrlTemplate?: string
 	replyDraft: string
 	onReplyDraftChange: (v: string) => void
@@ -33,15 +35,28 @@ interface DetailPaneProps {
 	onWorkStatus: (id: string, status: string) => Promise<void>
 	onReply: (id: string, text: string, attachments?: string[]) => Promise<void>
 	onUpload: (file: File) => Promise<BoardAttachment>
+	onFocusPane: (paneId: string) => Promise<void>
 	onReact: (id: string, emoji: string, remove: boolean) => Promise<void>
 	replyInputRef: React.RefObject<HTMLTextAreaElement | null>
 }
 
-function MetadataStrip({ msg, panes, issueUrlTemplate }: { msg: BoardMessage; panes: Record<string, PaneInfo>; issueUrlTemplate?: string }) {
+function MetadataStrip({
+	msg,
+	panes,
+	leadPane,
+	issueUrlTemplate,
+	onFocusPane,
+}: {
+	msg: BoardMessage
+	panes: Record<string, PaneInfo>
+	leadPane?: string | null
+	issueUrlTemplate?: string
+	onFocusPane: (paneId: string) => Promise<void>
+}) {
 	const block = msg.blocks?.[0]
 	if (!block?.data) return null
 	const d = block.data
-	const entries: Array<{ k: string; v: string; href?: string }> = []
+	const entries: Array<{ k: string; v: string; href?: string; onClick?: () => void }> = []
 
 	if (typeof d.ticket === 'string' && d.ticket) {
 		const href = typeof d.url === 'string' && d.url
@@ -70,9 +85,17 @@ function MetadataStrip({ msg, panes, issueUrlTemplate }: { msg: BoardMessage; pa
 	if (typeof d.worktree === 'string' && d.worktree) entries.push({ k: 'Worktree', v: d.worktree })
 	if (typeof d.pane === 'string' && d.pane) {
 		const info = panes[d.pane]
+		const fallbackId = !info?.live && leadPane && panes[leadPane]?.live ? leadPane : null
+		const focusTarget = info?.live ? d.pane : fallbackId
+		const where = info?.live && info.where ? ` · ${info.where}` : ''
 		entries.push({
 			k: 'Herdr Pane',
-			v: `${d.pane}${info?.live ? ` (${info.app ?? 'live'})` : ' (closed -> lead)'}`,
+			v: info?.live
+				? `${d.pane} (${info.app ?? 'live'})${where}`
+				: fallbackId
+					? `${d.pane} (closed -> ${fallbackId})`
+					: `${d.pane} (closed)`,
+			onClick: focusTarget ? () => { void onFocusPane(focusTarget) } : undefined,
 		})
 	}
 
@@ -87,6 +110,10 @@ function MetadataStrip({ msg, panes, issueUrlTemplate }: { msg: BoardMessage; pa
 						<a className="prop-v" href={e.href} target="_blank" rel="noreferrer" title={e.v}>
 							{e.v}
 						</a>
+					) : e.onClick ? (
+						<button type="button" className="prop-v prop-btn" onClick={e.onClick} title={`Focus ${e.v} in Herdr`}>
+							{e.v} ↗
+						</button>
 					) : (
 						<span className="prop-v" title={e.v}>{e.v}</span>
 					)}
@@ -100,6 +127,8 @@ export function DetailPane({
 	root,
 	replies,
 	panes,
+	leadPane,
+	pendingReply,
 	issueUrlTemplate,
 	replyDraft,
 	onReplyDraftChange,
@@ -112,6 +141,7 @@ export function DetailPane({
 	onWorkStatus,
 	onReply,
 	onUpload,
+	onFocusPane,
 	onReact,
 	replyInputRef,
 }: DetailPaneProps) {
@@ -165,6 +195,10 @@ export function DetailPane({
 	const iReacted = thumbs.some((a) => !a.includes('+'))
 	const blockPane = typeof root.blocks?.[0]?.data?.pane === 'string' ? (root.blocks[0].data.pane as string) : null
 	const paneInfo = blockPane ? panes[blockPane] : undefined
+	const routedPaneId = paneInfo?.live ? blockPane : (leadPane && panes[leadPane]?.live ? leadPane : null)
+	const routedPane = routedPaneId ? panes[routedPaneId] : undefined
+	const isRoutedFallback = Boolean(routedPaneId && routedPaneId !== blockPane)
+	const isAgentWorking = Boolean(routedPane?.live && routedPane.state === 'working')
 
 	async function saveDraftOnly() {
 		if (!root || !draftBody.trim() || savingDraft) return
@@ -272,10 +306,23 @@ export function DetailPane({
 				<span className="pill">{badgeIdOf(root)}</span>
 				{headerState && <span className={`pill ${stateTone(headerState)}`}>{headerState}</span>}
 				{blockPane && (
-					<span className={`pill ${paneInfo?.live ? 'good' : ''}`}>
-						<span className={`live-dot ${paneInfo?.live ? '' : 'offline'}`} />
-						{blockPane}
-					</span>
+					routedPaneId ? (
+						<button
+							type="button"
+							className={`pill pane-btn ${isAgentWorking ? 'decision' : paneInfo?.live ? 'good' : ''}`}
+							onClick={() => { void onFocusPane(routedPaneId) }}
+							title={`Focus ${routedPaneId}${routedPane?.where ? ` (${routedPane.where})` : ''} in Herdr`}
+						>
+							<span className={`live-dot ${isAgentWorking ? 'working' : paneInfo?.live ? '' : 'offline'}`} />
+							{isRoutedFallback ? `${blockPane} -> ${routedPaneId}` : blockPane}
+							{isAgentWorking ? ' · working' : ''}
+						</button>
+					) : (
+						<span className="pill">
+							<span className="live-dot offline" />
+							{blockPane}
+						</span>
+					)
 				)}
 
 				<div className="detail-actions">
@@ -376,7 +423,13 @@ export function DetailPane({
 						</div>
 					)}
 
-					<MetadataStrip msg={root} panes={panes} issueUrlTemplate={issueUrlTemplate} />
+					<MetadataStrip
+						msg={root}
+						panes={panes}
+						leadPane={leadPane}
+						issueUrlTemplate={issueUrlTemplate}
+						onFocusPane={onFocusPane}
+					/>
 
 					{isEditableDraft ? (
 						<div className={`draft-surface${editingDraft ? ' editing' : ''}`}>
@@ -470,6 +523,34 @@ export function DetailPane({
 							</div>
 						))}
 
+						{(isAgentWorking || (pendingReply && routedPaneId)) && routedPaneId && (
+							<div className="agent-activity-bar">
+								<span className="live-dot working" />
+								<span className="agent-activity-text">
+									{isAgentWorking ? (
+										<>
+											<strong>{routedPane?.app ?? 'Agent'}</strong> is working in{' '}
+											<span className="mono">{routedPaneId}</span>
+											{routedPane?.where ? ` (${routedPane.where})` : ''}
+										</>
+									) : (
+										<>
+											Sent to <span className="mono">{routedPaneId}</span>
+											{routedPane?.app ? ` (${routedPane.app})` : ''}
+											{routedPane?.where ? ` · ${routedPane.where}` : ''}, waiting for agent...
+										</>
+									)}
+								</span>
+								<button
+									type="button"
+									className="pane-link"
+									onClick={() => { void onFocusPane(routedPaneId) }}
+								>
+									Focus pane ↗
+								</button>
+							</div>
+						)}
+
 						<div
 							className={`composer${dragOver ? ' drag-over' : ''}`}
 							onPaste={handleComposerPaste}
@@ -533,7 +614,22 @@ export function DetailPane({
 							/>
 							<div className="composer-foot">
 								<span>
-									Replies route back to {paneInfo?.live ? `pane ${blockPane}` : 'your lead pane'}
+									{routedPaneId ? (
+										<>
+											Replies route to{' '}
+											<button
+												type="button"
+												className="pane-link inline"
+												onClick={() => { void onFocusPane(routedPaneId) }}
+												title={`Focus ${routedPaneId} in Herdr`}
+											>
+												{isRoutedFallback ? `lead pane ${routedPaneId}` : `pane ${routedPaneId}`}
+												{routedPane?.where ? ` (${routedPane.where})` : ''} ↗
+											</button>
+										</>
+									) : (
+										'No live agent or lead pane (run `board lead` in a pane)'
+									)}
 								</span>
 								<div className="composer-actions">
 									<Button

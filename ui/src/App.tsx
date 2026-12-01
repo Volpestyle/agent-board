@@ -59,6 +59,8 @@ export function App() {
 	const [theme, setTheme] = useState<string>(() => document.documentElement.dataset.theme || 'dark')
 	const [focusPane, setFocusPane] = useState<'rail' | 'list'>('list')
 	const [editingDraft, setEditingDraft] = useState(false)
+	const [leadPane, setLeadPane] = useState<string | null>(null)
+	const [pendingDelivery, setPendingDelivery] = useState<Record<string, number>>({})
 	const [customViews, setCustomViews] = useState<CustomView[]>(() => {
 		try {
 			const raw = localStorage.getItem('agent-board-custom-views')
@@ -89,6 +91,7 @@ export function App() {
 			const chSet = new Set([...DEFAULT_CHANNELS, ...(snap.channels ?? [])])
 			setChannels([...chSet])
 			setPanes(snap.panes ?? {})
+			if (snap.leadPane !== undefined) setLeadPane(snap.leadPane ?? null)
 			if (snap.config?.issueUrlTemplate) setIssueUrlTemplate(snap.config.issueUrlTemplate)
 			if (snap.cursor) setCursor(snap.cursor)
 		} catch (e) {
@@ -113,6 +116,14 @@ export function App() {
 							const next = idx >= 0 ? list.map((x, i) => (i === idx ? m : x)) : [...list, m]
 							return { ...cur, [m.re!]: next }
 						})
+						if (m.by?.profile != null) {
+							setPendingDelivery((cur) => {
+								if (!cur[m.re!]) return cur
+								const next = { ...cur }
+								delete next[m.re!]
+								return next
+							})
+						}
 					} else {
 						setMessages((cur) => mergeNewest(cur, [m]))
 						if (m.channel) {
@@ -122,6 +133,10 @@ export function App() {
 				}
 			},
 			setConnState,
+			(data) => {
+				if (data.panes) setPanes(data.panes)
+				if (data.leadPane !== undefined) setLeadPane(data.leadPane ?? null)
+			},
 		)
 		return stop
 	}, [cursor])
@@ -135,6 +150,7 @@ export function App() {
 				setMessages((cur) => mergeNewest(cur, [res.message]))
 				setThreadReplies((cur) => ({ ...cur, [selectedId]: res.replies ?? [] }))
 				if (res.panes) setPanes(res.panes)
+				if (res.leadPane !== undefined) setLeadPane(res.leadPane ?? null)
 			})
 			.catch(() => {})
 		return () => { active = false }
@@ -260,15 +276,29 @@ export function App() {
 		}
 	}, [notify])
 
+	const markPendingDelivery = useCallback((id: string) => {
+		const stamp = Date.now()
+		setPendingDelivery((cur) => ({ ...cur, [id]: stamp }))
+		window.setTimeout(() => {
+			setPendingDelivery((cur) => {
+				if (cur[id] !== stamp) return cur
+				const next = { ...cur }
+				delete next[id]
+				return next
+			})
+		}, 12000)
+	}, [])
+
 	const handleApprove = useCallback(async (id: string) => {
 		try {
 			const { message } = await api.unblock(id)
 			setMessages((cur) => mergeNewest(cur, [message]))
+			markPendingDelivery(id)
 			notify(`Approved #${id}: sent to agent pane`)
 		} catch (e) {
 			notify((e as Error).message, true)
 		}
-	}, [notify])
+	}, [notify, markPendingDelivery])
 
 	const handleCancel = useCallback(async (id: string) => {
 		try {
@@ -308,9 +338,18 @@ export function App() {
 				if (list.some((x) => x.id === message.id)) return cur
 				return { ...cur, [id]: [...list, message] }
 			})
+			markPendingDelivery(id)
 			notify('Reply sent')
 		} catch (e) {
 			notify((e as Error).message, true)
+		}
+	}, [notify, markPendingDelivery])
+
+	const handleFocusPane = useCallback(async (paneId: string) => {
+		try {
+			await api.focusPane(paneId)
+		} catch (e) {
+			notify(`Could not focus ${paneId}: ${(e as Error).message}`, true)
 		}
 	}, [notify])
 
@@ -779,6 +818,8 @@ export function App() {
 							root={selectedRoot}
 							replies={selectedId ? threadReplies[selectedId] ?? [] : []}
 							panes={panes}
+							leadPane={leadPane}
+							pendingReply={Boolean(selectedId && pendingDelivery[selectedId])}
 							issueUrlTemplate={issueUrlTemplate}
 							replyDraft={replyDraft}
 							onReplyDraftChange={setReplyDraft}
@@ -791,6 +832,7 @@ export function App() {
 							onWorkStatus={handleWorkStatus}
 							onReply={handleReply}
 							onUpload={handleUpload}
+							onFocusPane={handleFocusPane}
 							onReact={handleReact}
 							replyInputRef={replyInputRef}
 						/>

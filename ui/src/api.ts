@@ -1,4 +1,4 @@
-import type { BoardAttachment, BoardEvent, BoardMessage, SnapshotResponse, ThreadResponse } from './types'
+import type { BoardAttachment, BoardEvent, BoardMessage, PaneInfo, SnapshotResponse, ThreadResponse } from './types'
 
 async function req<T>(path: string, init?: RequestInit): Promise<T> {
 	const res = await fetch(path, {
@@ -41,6 +41,7 @@ export const api = {
 	setWorkStatus: (id: string, status: string) => req<{ message: BoardMessage }>(`/ui-api/work/${encodeURIComponent(id)}/status`, { method: 'POST', body: JSON.stringify({ status }) }),
 	react: (id: string, emoji: string, remove = false) => req<{ ok: true }>(`/ui-api/threads/${encodeURIComponent(id)}/react`, { method: 'POST', body: JSON.stringify({ emoji, remove }) }),
 	post: (channel: string, text: string) => req<{ message: BoardMessage }>(`/ui-api/channels/${encodeURIComponent(channel)}/post`, { method: 'POST', body: JSON.stringify({ text }) }),
+	focusPane: (id: string) => req<{ ok: true }>(`/ui-api/panes/${encodeURIComponent(id)}/focus`, { method: 'POST', body: '{}' }),
 	attachmentUrl: (id: string) => `/ui-api/attachments/${encodeURIComponent(id)}`,
 }
 
@@ -48,6 +49,7 @@ export function subscribeEvents(
 	after: string | null,
 	onEvent: (ev: BoardEvent) => void,
 	onState: (state: string) => void,
+	onPanes?: (data: { panes: Record<string, PaneInfo>; leadPane?: string | null }) => void,
 ): () => void {
 	const qs = after ? `?after=${encodeURIComponent(after)}` : ''
 	const es = new EventSource(`/ui-api/stream${qs}`)
@@ -56,6 +58,9 @@ export function subscribeEvents(
 	})
 	es.addEventListener('board', (e) => {
 		try { onEvent(JSON.parse((e as MessageEvent).data)) } catch {}
+	})
+	es.addEventListener('panes', (e) => {
+		try { onPanes?.(JSON.parse((e as MessageEvent).data)) } catch {}
 	})
 	es.onerror = () => onState('retrying')
 	return () => es.close()

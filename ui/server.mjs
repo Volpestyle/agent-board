@@ -1,18 +1,22 @@
 #!/usr/bin/env -S node --no-warnings
 import { createHash } from 'node:crypto'
-import { execFileSync } from 'node:child_process'
+import { execFile, execFileSync } from 'node:child_process'
 import { existsSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { createServer } from 'node:http'
 import { homedir, tmpdir } from 'node:os'
 import { basename, extname, join, normalize } from 'node:path'
+import { promisify } from 'node:util'
 import { board } from '@vercel/board'
 
+const execFileAsync = promisify(execFile)
 const PORT = Number(process.env.BOARD_UI_PORT ?? 4101)
 const BOARD_URL = (process.env.BOARD_URL ?? 'http://127.0.0.1:4100/api/board').replace(/\/+$/, '')
 const LINEAR_WORKSPACE = (process.env.BOARD_LINEAR_WORKSPACE ?? '').trim()
 const ISSUE_URL_TEMPLATE = (process.env.BOARD_ISSUE_URL_TEMPLATE ?? (LINEAR_WORKSPACE ? `https://linear.app/${LINEAR_WORKSPACE}/issue/{id}` : '')).trim()
 const DIST = process.env.BOARD_UI_DIST ?? new URL('../dist', import.meta.url).pathname
 const HC = join(homedir(), '.local/bin/hc')
+const HB = join(homedir(), '.local/bin/herdr-browser')
+const LEAD = join(homedir(), '.local/state/board/lead')
 
 const MIME = {
 	'.html': 'text/html; charset=utf-8',
@@ -49,24 +53,77 @@ function team() {
 	return client
 }
 
+function parsePanesJson(raw) {
+	const data = JSON.parse(raw)
+	const out = {}
+	for (const t of data.terminals ?? []) {
+		out[t.address] = {
+			live: t.state === 'live',
+			app: t.agent ?? t.status?.app ?? null,
+			state: typeof t.status === 'string' ? t.status : t.status?.state ?? t.state ?? null,
+			where: t.where ?? null,
+			title: t.title ?? t.name ?? null,
+		}
+	}
+	return out
+}
+
+function readLeadPane() {
+	try {
+		return existsSync(LEAD) ? readFileSync(LEAD, 'utf8').trim() || null : null
+	} catch {
+		return null
+	}
+}
+
 function livePanes() {
 	try {
 		const raw = execFileSync(HC, ['ls', '--json'], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] })
-		const data = JSON.parse(raw)
-		const out = {}
-		for (const t of data.terminals ?? []) {
-			out[t.address] = {
-				live: t.state === 'live',
-				app: t.agent ?? t.status?.app ?? null,
-				state: t.status?.state ?? t.state ?? null,
-				where: t.where ?? null,
-				title: t.title ?? null,
-			}
-		}
-		return out
+		return parsePanesJson(raw)
 	} catch {
 		return {}
 	}
+}
+
+async function livePanesAsync() {
+	try {
+		const { stdout } = await execFileAsync(HC, ['ls', '--json'], { encoding: 'utf8', maxBuffer: 2 * 1024 * 1024 })
+		return parsePanesJson(stdout)
+	} catch {
+		return {}
+	}
+}
+
+const sseClients = new Set()
+let lastPanesPayload = ''
+let panePollTimer = null
+
+async function broadcastPanes(force = false) {
+	if (!sseClients.size) return
+	const payload = JSON.stringify({ panes: await livePanesAsync(), leadPane: readLeadPane() })
+	if (!force && payload === lastPanesPayload) return
+	lastPanesPayload = payload
+	for (const res of sseClients) {
+		try { res.write(`event: panes\ndata: ${payload}\n\n`) } catch {}
+	}
+}
+
+function ensurePanePolling() {
+	if (panePollTimer || !sseClients.size) return
+	panePollTimer = setInterval(() => {
+		if (!sseClients.size) {
+			clearInterval(panePollTimer)
+			panePollTimer = null
+			return
+		}
+		void broadcastPanes(false)
+	}, 1200)
+}
+
+function nudgePanePoll() {
+	void broadcastPanes(false)
+	setTimeout(() => { void broadcastPanes(false) }, 500)
+	setTimeout(() => { void broadcastPanes(false) }, 1400)
 }
 
 function readRaw(req, maxBytes = 40 * 1024 * 1024) {
@@ -184,6 +241,7 @@ async function handleApi(req, res, url) {
 			byChannel: channelMap,
 			cursor: feedRes.cursor ?? null,
 			panes: livePanes(),
+			leadPane: readLeadPane(),
 			config: { issueUrlTemplate: ISSUE_URL_TEMPLATE },
 		})
 	}
@@ -191,7 +249,19 @@ async function handleApi(req, res, url) {
 	const threadMatch = path.match(/^\/ui-api\/thread\/([^/]+)$/)
 	if (req.method === 'GET' && threadMatch) {
 		const data = await b.thread(decodeURIComponent(threadMatch[1]), { limit: 200 })
-		return json(res, 200, { ...data, panes: livePanes() })
+		return json(res, 200, { ...data, panes: livePanes(), leadPane: readLeadPane() })
+	}
+
+	const focusPaneMatch = path.match(/^\/ui-api\/panes\/([^/]+)\/focus$/)
+	if (req.method === 'POST' && focusPaneMatch) {
+		const paneId = decodeURIComponent(focusPaneMatch[1])
+		if (!/^[a-z0-9_-]{1,32}$/i.test(paneId)) return json(res, 400, { error: 'invalid pane id' })
+		try {
+			await execFileAsync(HB, ['do', 'agent.focus', '--terminal', paneId], { encoding: 'utf8' })
+		} catch {
+			await execFileAsync(HB, ['do', 'pane.focus', '--terminal', paneId], { encoding: 'utf8' })
+		}
+		return json(res, 200, { ok: true })
 	}
 
 	const attMatch = path.match(/^\/ui-api\/attachments\/([^/]+)$/)
@@ -238,8 +308,14 @@ async function handleApi(req, res, url) {
 			connection: 'keep-alive',
 		})
 		res.write(`event: state\ndata: ${JSON.stringify({ state: 'live' })}\n\n`)
+		sseClients.add(res)
+		ensurePanePolling()
+		void broadcastPanes(true)
 		const ac = new AbortController()
-		req.on('close', () => ac.abort())
+		req.on('close', () => {
+			sseClients.delete(res)
+			ac.abort()
+		})
 		const ping = setInterval(() => {
 			try { res.write(': ping\n\n') } catch {}
 		}, 20000)
@@ -267,6 +343,7 @@ async function handleApi(req, res, url) {
 	const unblockMatch = path.match(/^\/ui-api\/tasks\/([^/]+)\/unblock$/)
 	if (req.method === 'POST' && unblockMatch) {
 		const m = await b.tasks.unblock(decodeURIComponent(unblockMatch[1]))
+		nudgePanePoll()
 		return json(res, 200, { message: m })
 	}
 
@@ -303,6 +380,7 @@ async function handleApi(req, res, url) {
 		if (!text.trim() && !attachments.length) return json(res, 400, { error: 'text or attachment required' })
 		const input = attachments.length ? { text, attachments } : text
 		const m = await b.reply(decodeURIComponent(replyMatch[1]), input)
+		nudgePanePoll()
 		return json(res, 200, { message: m })
 	}
 

@@ -74,6 +74,7 @@ export interface SnapshotResponse {
 	byChannel: Record<string, ThreadSummary[]>
 	cursor: string | null
 	panes: Record<string, PaneInfo>
+	leadPane?: string | null
 	config?: { issueUrlTemplate?: string }
 }
 
@@ -82,6 +83,7 @@ export interface ThreadResponse {
 	replies: BoardMessage[]
 	cursor: string
 	panes: Record<string, PaneInfo>
+	leadPane?: string | null
 }
 
 export interface BoardEvent {
