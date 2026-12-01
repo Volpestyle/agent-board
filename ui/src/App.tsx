@@ -486,7 +486,7 @@ export function App() {
 
 	useEffect(() => {
 		const onKeyDown = (e: KeyboardEvent) => {
-			if (cmdOpen || e.metaKey || e.ctrlKey || e.altKey) return
+			if (cmdOpen || e.metaKey || e.ctrlKey || e.altKey || document.querySelector('.lightbox')) return
 			if (e.key === 'Escape') {
 				if (editingDraft) {
 					e.preventDefault()

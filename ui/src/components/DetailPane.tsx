@@ -4,7 +4,7 @@ import { Textarea } from '@ui-sdk/react/textarea'
 import { api } from '../api'
 import { ageOf, authorName, badgeIdOf, canonicalChannel, formatBytes, mergeWithSchemaBlocks, primaryLinkOf, renderMarkdown, stateTone, stripSchemaBlocks, titleOf } from '../format'
 import type { BoardAttachment, BoardMessage, PaneInfo } from '../types'
-import { AttachmentGallery } from './AttachmentGallery'
+import { AttachmentGallery, isMediaAttachment, MediaLightbox } from './AttachmentGallery'
 
 type PendingAttachment = {
 	localId: string
@@ -236,6 +236,7 @@ export function DetailPane({
 	const [draftBody, setDraftBody] = useState('')
 	const [pendingFiles, setPendingFiles] = useState<PendingAttachment[]>([])
 	const [dragOver, setDragOver] = useState(false)
+	const [lightboxId, setLightboxId] = useState<string | null>(null)
 	const scrollRef = useRef<HTMLDivElement>(null)
 	const draftInputRef = useRef<HTMLTextAreaElement>(null)
 	const fileInputRef = useRef<HTMLInputElement>(null)
@@ -246,6 +247,7 @@ export function DetailPane({
 	}, [root?.id, root?.revision, onEditingDraftChange])
 
 	useEffect(() => {
+		setLightboxId(null)
 		setPendingFiles((prev) => {
 			for (const p of prev) if (p.previewUrl) URL.revokeObjectURL(p.previewUrl)
 			return []
@@ -388,6 +390,15 @@ export function DetailPane({
 	const badgeHref = link.ticket && badgeId === link.ticket
 		? (isIssueOutbox ? link.href : (link.ticketHref ?? link.href))
 		: undefined
+	const topAttachments = effectiveAttachments(root, replies)
+	const seenMedia = new Set<string>()
+	const allIssueMedia: BoardAttachment[] = []
+	for (const a of [...topAttachments, ...replies.flatMap((r) => r.attachments ?? [])]) {
+		if (isMediaAttachment(a) && !seenMedia.has(a.id)) {
+			seenMedia.add(a.id)
+			allIssueMedia.push(a)
+		}
+	}
 
 	return (
 		<div className="detail-pane" aria-label="Item detail">
@@ -594,7 +605,10 @@ export function DetailPane({
 						/>
 					)}
 
-					<AttachmentGallery attachments={effectiveAttachments(root, replies)} />
+					<AttachmentGallery
+						attachments={topAttachments}
+						onOpenMedia={(att) => setLightboxId(att.id)}
+					/>
 
 					<div className="replies">
 						<div className="att-label">
@@ -612,7 +626,10 @@ export function DetailPane({
 									className="md"
 									dangerouslySetInnerHTML={{ __html: renderMarkdown(r.text) }}
 								/>
-								<AttachmentGallery attachments={r.attachments} />
+								<AttachmentGallery
+									attachments={r.attachments}
+									onOpenMedia={(att) => setLightboxId(att.id)}
+								/>
 							</div>
 						))}
 
@@ -745,6 +762,12 @@ export function DetailPane({
 					</div>
 				</div>
 			</div>
+			<MediaLightbox
+				items={allIssueMedia}
+				activeId={lightboxId}
+				onSelect={setLightboxId}
+				onClose={() => setLightboxId(null)}
+			/>
 		</div>
 	)
 }

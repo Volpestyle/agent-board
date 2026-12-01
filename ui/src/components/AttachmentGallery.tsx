@@ -1,4 +1,4 @@
-import { useState } from 'react'
+import { useEffect, useState } from 'react'
 import { Button } from '@ui-sdk/react/button'
 import { Collapsible, CollapsiblePanel, CollapsibleTrigger } from '@ui-sdk/react/collapsible'
 import { Dialog, DialogBackdrop, DialogClose, DialogContent, DialogTitle } from '@ui-sdk/react/dialog'
@@ -6,11 +6,13 @@ import { api } from '../api'
 import { formatBytes } from '../format'
 import type { BoardAttachment } from '../types'
 
-const isImage = (a: BoardAttachment) =>
+export const isImage = (a: BoardAttachment) =>
 	a.type?.startsWith('image/') || /\.(png|jpe?g|webp|gif|svg)$/i.test(a.name)
 
-const isVideo = (a: BoardAttachment) =>
+export const isVideo = (a: BoardAttachment) =>
 	a.type?.startsWith('video/') || /\.(mp4|webm|mov)$/i.test(a.name)
+
+export const isMediaAttachment = (a: BoardAttachment) => isImage(a) || isVideo(a)
 
 const isTextLog = (a: BoardAttachment) =>
 	a.type?.startsWith('text/') || a.type === 'application/json' || /\.(log|txt|md|json|diff|patch|csv)$/i.test(a.name)
@@ -57,14 +59,161 @@ function InlineLog({ att }: { att: BoardAttachment }) {
 	)
 }
 
-export function AttachmentGallery({ attachments }: { attachments: BoardAttachment[] }) {
-	const [zoom, setZoom] = useState<BoardAttachment | null>(null)
+export function MediaLightbox({
+	items,
+	activeId,
+	onSelect,
+	onClose,
+}: {
+	items: BoardAttachment[]
+	activeId: string | null
+	onSelect: (id: string) => void
+	onClose: () => void
+}) {
+	const index = activeId ? items.findIndex((a) => a.id === activeId) : -1
+	const active = index >= 0 ? items[index] : null
+	const canCycle = items.length > 1
+
+	useEffect(() => {
+		if (!active || !canCycle) return
+		const onKeyDown = (e: KeyboardEvent) => {
+			if (e.metaKey || e.ctrlKey || e.altKey) return
+			const target = e.target as HTMLElement | null
+			if (target && (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA' || target.isContentEditable)) return
+			const inVideo = target?.tagName === 'VIDEO'
+			if ((!inVideo && e.key === 'ArrowLeft') || e.key === 'h' || e.key === 'k') {
+				e.preventDefault()
+				e.stopPropagation()
+				const nextIdx = (index - 1 + items.length) % items.length
+				onSelect(items[nextIdx].id)
+			} else if ((!inVideo && e.key === 'ArrowRight') || e.key === 'l' || e.key === 'j') {
+				e.preventDefault()
+				e.stopPropagation()
+				const nextIdx = (index + 1) % items.length
+				onSelect(items[nextIdx].id)
+			}
+		}
+		window.addEventListener('keydown', onKeyDown, true)
+		return () => window.removeEventListener('keydown', onKeyDown, true)
+	}, [active, canCycle, index, items, onSelect])
+
+	const step = (delta: number) => {
+		if (!canCycle || index < 0) return
+		const nextIdx = (index + delta + items.length) % items.length
+		onSelect(items[nextIdx].id)
+	}
+
+	const url = active ? api.attachmentUrl(active.id) : ''
+
+	return (
+		<Dialog open={Boolean(active)} onOpenChange={(o) => { if (!o) onClose() }}>
+			<DialogBackdrop className="backdrop" />
+			<DialogContent className="lightbox">
+				<div className="lightbox-head">
+					<DialogTitle className="mono lightbox-title" title={active?.name}>
+						{active?.name}
+					</DialogTitle>
+					{canCycle && (
+						<span className="mono lightbox-count">
+							{index + 1} / {items.length}
+						</span>
+					)}
+					<div className="lightbox-actions">
+						{canCycle && (
+							<>
+								<Button className="icon-btn" aria-label="Previous media" title="Previous (← / h)" onClick={() => step(-1)}>
+									←
+								</Button>
+								<Button className="icon-btn" aria-label="Next media" title="Next (→ / l)" onClick={() => step(1)}>
+									→
+								</Button>
+							</>
+						)}
+						{active && (
+							<a className="icon-btn" href={url} download={active.name} style={{ textDecoration: 'none' }}>
+								{formatBytes(active.size) || 'Save'}
+							</a>
+						)}
+						<DialogClose render={<Button className="icon-btn" />}>Close</DialogClose>
+					</div>
+				</div>
+
+				{active && (
+					<div className="lightbox-stage">
+						{canCycle && (
+							<button
+								type="button"
+								className="lightbox-nav prev"
+								aria-label="Previous media"
+								title="Previous (← / h)"
+								onClick={() => step(-1)}
+							>
+								‹
+							</button>
+						)}
+						{isVideo(active) ? (
+							<video key={active.id} src={url} controls autoPlay playsInline />
+						) : (
+							<img key={active.id} src={url} alt={active.name} />
+						)}
+						{canCycle && (
+							<button
+								type="button"
+								className="lightbox-nav next"
+								aria-label="Next media"
+								title="Next (→ / l)"
+								onClick={() => step(1)}
+							>
+								›
+							</button>
+						)}
+					</div>
+				)}
+
+				{canCycle && (
+					<div className="lightbox-strip" role="listbox" aria-label="Issue media">
+						{items.map((item, i) => {
+							const itemUrl = api.attachmentUrl(item.id)
+							const selected = item.id === active?.id
+							return (
+								<button
+									key={item.id}
+									type="button"
+									className={`lightbox-thumb${selected ? ' active' : ''}`}
+									aria-selected={selected}
+									title={`${i + 1}. ${item.name}`}
+									onClick={() => onSelect(item.id)}
+								>
+									{isVideo(item) ? (
+										<span className="lightbox-thumb-vid">▶</span>
+									) : (
+										<img src={itemUrl} alt={item.name} />
+									)}
+								</button>
+							)
+						})}
+					</div>
+				)}
+			</DialogContent>
+		</Dialog>
+	)
+}
+
+export function AttachmentGallery({
+	attachments,
+	onOpenMedia,
+}: {
+	attachments: BoardAttachment[]
+	onOpenMedia?: (att: BoardAttachment) => void
+}) {
+	const [localZoomId, setLocalZoomId] = useState<string | null>(null)
 
 	if (!attachments?.length) return null
 
-	const media = attachments.filter((a) => isImage(a) || isVideo(a))
-	const logs = attachments.filter((a) => !isImage(a) && !isVideo(a) && isTextLog(a))
-	const other = attachments.filter((a) => !isImage(a) && !isVideo(a) && !isTextLog(a))
+	const media = attachments.filter(isMediaAttachment)
+	const logs = attachments.filter((a) => !isMediaAttachment(a) && isTextLog(a))
+	const other = attachments.filter((a) => !isMediaAttachment(a) && !isTextLog(a))
+	const openMedia = onOpenMedia ?? ((att: BoardAttachment) => setLocalZoomId(att.id))
 
 	return (
 		<div className="att-section">
@@ -77,7 +226,7 @@ export function AttachmentGallery({ attachments }: { attachments: BoardAttachmen
 						return (
 							<div className="media-card" key={a.id}>
 								{isImage(a) ? (
-									<img src={url} alt={a.name} onClick={() => setZoom(a)} />
+									<img src={url} alt={a.name} onClick={() => openMedia(a)} />
 								) : (
 									<video src={url} controls playsInline preload="metadata" />
 								)}
@@ -85,9 +234,22 @@ export function AttachmentGallery({ attachments }: { attachments: BoardAttachmen
 									<span title={a.name} style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
 										{a.name}
 									</span>
-									<a href={url} download={a.name} style={{ marginLeft: 8, flexShrink: 0 }}>
-										{formatBytes(a.size) || 'save'}
-									</a>
+									<div style={{ display: 'flex', alignItems: 'center', gap: 8, marginLeft: 8, flexShrink: 0 }}>
+										{isVideo(a) && (
+											<button
+												type="button"
+												className="media-expand-btn"
+												title={`Enlarge ${a.name}`}
+												aria-label={`Enlarge ${a.name}`}
+												onClick={() => openMedia(a)}
+											>
+												⤢
+											</button>
+										)}
+										<a href={url} download={a.name}>
+											{formatBytes(a.size) || 'save'}
+										</a>
+									</div>
 								</div>
 							</div>
 						)
@@ -109,18 +271,14 @@ export function AttachmentGallery({ attachments }: { attachments: BoardAttachmen
 				</div>
 			)}
 
-			<Dialog open={Boolean(zoom)} onOpenChange={(o) => { if (!o) setZoom(null) }}>
-				<DialogBackdrop className="backdrop" />
-				<DialogContent className="lightbox">
-					<div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 12 }}>
-						<DialogTitle className="mono" style={{ margin: 0, fontSize: 13 }}>
-							{zoom?.name}
-						</DialogTitle>
-						<DialogClose render={<Button className="icon-btn" />}>Close</DialogClose>
-					</div>
-					{zoom && <img src={api.attachmentUrl(zoom.id)} alt={zoom.name} />}
-				</DialogContent>
-			</Dialog>
+			{!onOpenMedia && (
+				<MediaLightbox
+					items={media}
+					activeId={localZoomId}
+					onSelect={setLocalZoomId}
+					onClose={() => setLocalZoomId(null)}
+				/>
+			)}
 		</div>
 	)
 }
