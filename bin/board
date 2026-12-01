@@ -184,7 +184,7 @@ function queue(argv) {
 		if (!ticket || !text) die('usage: board queue issue <id> <text> [--action comment|issue|update|status_update] [--parent <id>] [--url <url>] [--attach <file>]... [--as <profile>]')
 		const action = opt.action ?? 'comment'
 		const profile = opt.as ?? defaultProfile()
-		const channel = kind === 'linear' ? 'outbox/linear' : 'outbox/issues'
+		const channel = 'outbox/issues'
 		const id = queueTask({
 			channel,
 			profile,
@@ -216,7 +216,7 @@ function queue(argv) {
 		const repo = opt.repo ?? basename(worktree)
 		const ticket = opt.ticket ?? (branch.match(TICKET_ID_I)?.[1]?.toUpperCase() || title.match(TICKET_ID)?.[1])
 		const profile = opt.as ?? defaultProfile()
-		const channel = kind === 'mr' ? 'outbox/gitlab' : 'outbox/pr'
+		const channel = 'outbox/pr'
 		const labelWord = kind === 'mr' ? 'MR' : 'PR'
 		const id = queueTask({
 			channel,
@@ -239,7 +239,7 @@ function queue(argv) {
 		const cleanChannel = channelName.replace(/^#/, '')
 		const mode = opt.mode ?? 'post'
 		const profile = opt.as ?? defaultProfile()
-		const outboxChannel = kind === 'slack' ? 'outbox/slack' : 'outbox/chat'
+		const outboxChannel = 'outbox/chat'
 		const id = queueTask({
 			channel: outboxChannel,
 			profile,
@@ -488,7 +488,9 @@ function uiCommand(argv) {
 	if (sub === 'view') {
 		const target = args[0]
 		if (!target) die('usage: board ui view <inbox|work|tasks|activity|alerts|outbox/issues|outbox/pr|outbox/chat>')
-		const val = ['inbox', 'work', 'tasks', 'activity'].includes(target) ? target : `ch:${target.replace(/^#/, '')}`
+		const clean = target.replace(/^#/, '')
+		const aliasMap = { 'outbox/linear': 'outbox/issues', 'outbox/gitlab': 'outbox/pr', 'outbox/slack': 'outbox/chat' }
+		const val = ['inbox', 'work', 'tasks', 'activity'].includes(clean) ? clean : `ch:${aliasMap[clean] ?? clean}`
 		console.log(JSON.stringify(runTool('act', { steps: [{ ref: 'Board views and channels', action: 'setValue', args: [val] }] }), null, 2))
 		return
 	}

@@ -10,7 +10,7 @@ import { useShortcut } from '@ui-sdk/react/shortcuts'
 import { setWebMcpHandlers, type ComposeViewArgs, type PresentArgs } from './agent'
 import { api, subscribeEvents } from './api'
 import { DetailPane } from './components/DetailPane'
-import { ageOf, authorName, badgeIdOf, titleOf } from './format'
+import { ageOf, authorName, badgeIdOf, canonicalChannel, titleOf } from './format'
 import type { BoardMessage, PaneInfo, ThreadSummary } from './types'
 
 type NavView = 'inbox' | 'work' | 'tasks' | 'activity' | `ch:${string}` | `custom:${string}`
@@ -88,10 +88,10 @@ export function App() {
 				for (const item of list) all.push(unwrap(item))
 			}
 			setMessages((cur) => mergeNewest(cur, all))
-			const activeChannels = new Set(all.filter((m) => !m.re && !m.deleted && m.channel).map((m) => m.channel))
+			const activeChannels = new Set(all.filter((m) => !m.re && !m.deleted && m.channel).map((m) => canonicalChannel(m.channel)))
 			const chSet = new Set([
 				...DEFAULT_CHANNELS,
-				...(snap.channels ?? []).filter((ch) => activeChannels.has(ch)),
+				...(snap.channels ?? []).map(canonicalChannel).filter((ch) => activeChannels.has(ch)),
 				...activeChannels,
 			])
 			setChannels([...chSet])
@@ -131,8 +131,9 @@ export function App() {
 						}
 					} else {
 						setMessages((cur) => mergeNewest(cur, [m]))
-						if (m.channel) {
-							setChannels((prev) => (prev.includes(m.channel) ? prev : [...prev, m.channel]))
+						if (m.channel && !m.deleted) {
+							const ch = canonicalChannel(m.channel)
+							setChannels((prev) => (prev.includes(ch) ? prev : [...prev, ch]))
 						}
 					}
 				}
@@ -182,12 +183,13 @@ export function App() {
 	const channelCounts = useMemo(() => {
 		const counts: Record<string, number> = {}
 		for (const m of roots) {
-			if (m.channel === 'work') {
-				if (m.labels?.status !== 'done') counts[m.channel] = (counts[m.channel] ?? 0) + 1
-			} else if (m.channel === 'alerts') {
-				counts[m.channel] = (counts[m.channel] ?? 0) + 1
+			const ch = canonicalChannel(m.channel)
+			if (ch === 'work') {
+				if (m.labels?.status !== 'done') counts[ch] = (counts[ch] ?? 0) + 1
+			} else if (ch === 'alerts') {
+				counts[ch] = (counts[ch] ?? 0) + 1
 			} else if (m.task?.state === 'blocked') {
-				counts[m.channel] = (counts[m.channel] ?? 0) + 1
+				counts[ch] = (counts[ch] ?? 0) + 1
 			}
 		}
 		return counts
@@ -211,8 +213,8 @@ export function App() {
 			const cv = customViews.find((c) => c.id === view.slice(7))
 			if (cv) {
 				if (cv.channels?.length) {
-					const chSet = new Set(cv.channels.map((c) => c.replace(/^#/, '')))
-					list = list.filter((m) => chSet.has(m.channel))
+					const chSet = new Set(cv.channels.map((c) => canonicalChannel(c.replace(/^#/, ''))))
+					list = list.filter((m) => chSet.has(canonicalChannel(m.channel)))
 				}
 				if (cv.tickets?.length) {
 					const tSet = new Set(cv.tickets.map((t) => t.toUpperCase()))
@@ -228,8 +230,8 @@ export function App() {
 				}
 			}
 		} else if (view.startsWith('ch:')) {
-			const ch = view.slice(3)
-			list = list.filter((m) => m.channel === ch)
+			const ch = canonicalChannel(view.slice(3))
+			list = list.filter((m) => canonicalChannel(m.channel) === ch)
 			if (ch === 'work' && filter !== 'all') {
 				if (filter === 'open') list = list.filter((m) => m.labels?.status !== 'done')
 				else if (filter === 'blocked') list = list.filter((m) => ['blocked', 'waiting'].includes(m.labels?.status ?? ''))
@@ -429,7 +431,7 @@ export function App() {
 						? (raw as NavView)
 						: customViews.some((c) => c.id === raw || c.name.toLowerCase() === raw.toLowerCase())
 							? (`custom:${customViews.find((c) => c.id === raw || c.name.toLowerCase() === raw.toLowerCase())!.id}` as NavView)
-							: (`ch:${raw}` as NavView)
+							: (`ch:${canonicalChannel(raw)}` as NavView)
 					setView(nextView)
 				}
 				let target: BoardMessage | undefined
@@ -442,7 +444,7 @@ export function App() {
 				}
 				if (target) {
 					if (!args.view) {
-						nextView = target.task?.state === 'blocked' ? 'inbox' : (`ch:${target.channel}` as NavView)
+						nextView = target.task?.state === 'blocked' ? 'inbox' : (`ch:${canonicalChannel(target.channel)}` as NavView)
 						setView(nextView)
 					}
 					setSearch('')
@@ -795,7 +797,7 @@ export function App() {
 													<div className="row-main">
 														<div className="row-title">{titleOf(m)}</div>
 														<div className="row-meta">
-															<span>#{m.channel}</span>
+															<span>#{canonicalChannel(m.channel)}</span>
 															<span>·</span>
 															<span>{m.by?.profile ?? m.author?.name ?? 'you'}</span>
 															{m.attachments?.length > 0 && (

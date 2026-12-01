@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from 'react'
 import { Button } from '@ui-sdk/react/button'
 import { Textarea } from '@ui-sdk/react/textarea'
 import { api } from '../api'
-import { ageOf, authorName, badgeIdOf, formatBytes, mergeWithSchemaBlocks, primaryLinkOf, renderMarkdown, stateTone, stripSchemaBlocks, titleOf } from '../format'
+import { ageOf, authorName, badgeIdOf, canonicalChannel, formatBytes, mergeWithSchemaBlocks, primaryLinkOf, renderMarkdown, stateTone, stripSchemaBlocks, titleOf } from '../format'
 import type { BoardAttachment, BoardMessage, PaneInfo } from '../types'
 import { AttachmentGallery } from './AttachmentGallery'
 
@@ -58,7 +58,7 @@ function MetadataStrip({
 	const d = block.data
 	const entries: Array<{ k: string; v: string; href?: string; onClick?: () => void }> = []
 
-	const isIssueOutbox = msg.channel === 'outbox/linear' || msg.channel === 'outbox/issues'
+	const isIssueOutbox = canonicalChannel(msg.channel) === 'outbox/issues'
 	const link = primaryLinkOf(msg, issueUrlTemplate)
 	const issueHref = isIssueOutbox ? link.href : (link.ticketHref ?? link.href)
 
@@ -135,7 +135,7 @@ function DetailTitle({
 	const { ticket, ticketHref, href } = primaryLinkOf(root, issueUrlTemplate)
 	if (!href) return <h1 className="detail-title">{title}</h1>
 
-	const isIssueOutbox = root.channel === 'outbox/linear' || root.channel === 'outbox/issues'
+	const isIssueOutbox = canonicalChannel(root.channel) === 'outbox/issues'
 	if (isIssueOutbox) {
 		return (
 			<h1 className="detail-title">
@@ -367,7 +367,7 @@ export function DetailPane({
 
 	const badgeId = badgeIdOf(root)
 	const link = primaryLinkOf(root, issueUrlTemplate)
-	const isIssueOutbox = root.channel === 'outbox/linear' || root.channel === 'outbox/issues'
+	const isIssueOutbox = canonicalChannel(root.channel) === 'outbox/issues'
 	const badgeHref = link.ticket && badgeId === link.ticket
 		? (isIssueOutbox ? link.href : (link.ticketHref ?? link.href))
 		: undefined
@@ -376,7 +376,7 @@ export function DetailPane({
 		<div className="detail-pane" aria-label="Item detail">
 			<div className="detail-head">
 				<span className="mono" style={{ fontSize: 12.5, color: 'var(--soft)' }}>
-					#{root.channel}
+					#{canonicalChannel(root.channel)}
 				</span>
 				<span style={{ color: 'var(--faint)' }}>/</span>
 				{badgeHref ? (

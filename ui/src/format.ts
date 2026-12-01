@@ -3,6 +3,16 @@ import type { BoardMessage } from './types'
 
 const BLOCK_FENCE = /\n*```json#[a-z0-9-]+@\d+\n[\s\S]*?\n```\s*/g
 
+const CHANNEL_ALIASES: Record<string, string> = {
+	'outbox/linear': 'outbox/issues',
+	'outbox/gitlab': 'outbox/pr',
+	'outbox/slack': 'outbox/chat',
+}
+
+export function canonicalChannel(ch: string): string {
+	return CHANNEL_ALIASES[ch] ?? ch
+}
+
 marked.setOptions({ gfm: true, breaks: true })
 
 export function stripSchemaBlocks(text: string): string {
