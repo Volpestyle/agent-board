@@ -27,6 +27,7 @@ board queue issue <id> <text> [--action comment|issue|update|status_update] [--p
 board queue pr <title> <description> [--branch <b>] [--target <t>] [--repo <r>] [--ticket <id>] [--worktree <d>] [--head <sha>] [--draft] [--attach <f>]... [--as <p>]
 board queue chat <channel> <text> [--thread <url>] [--mode post|copy] [--attach <f>]... [--as <p>]
                                                 aliases: linear -> issue, mr -> pr, slack -> chat
+board revise <id> [<text>|-] [--attach <f>]... [--replace-attachments] [--note <n>] [--head <sha>] [--url <u>] [--as <p>]
 board alert <monitor-id> <severity> <verdict> <text> [--priority <p>] [--attach <f>]...
 board claim <id>                                claim an unblocked task and print its full thread JSON
 board done <id> <result>                        mark a claimed task completed and label status=posted
@@ -107,9 +108,119 @@ function parseFlags(argv, valueFlags, multiFlags = new Set(), boolFlags = new Se
 	return { pos, opt }
 }
 
+const BLOCK_FENCE = /\n*```json#[a-z0-9-]+@\d+\n[\s\S]*?\n```\s*/g
+
+function stripBlocks(text) {
+	return (text ?? '').replace(BLOCK_FENCE, '\n').trim()
+}
+
 function withBlock(markdown, schema, data) {
 	const clean = Object.fromEntries(Object.entries(data).filter(([, v]) => v !== undefined && v !== null && v !== ''))
 	return `${markdown.trim()}\n\n\`\`\`json#${schema}\n${JSON.stringify(clean, null, 2)}\n\`\`\``
+}
+
+function resolveActiveAttachments(thread) {
+	const root = thread?.message
+	const replies = thread?.replies ?? []
+	const byId = new Map()
+	for (const a of root?.attachments ?? []) byId.set(a.id, a)
+	for (const r of replies) {
+		for (const a of r?.attachments ?? []) byId.set(a.id, a)
+	}
+	const configured = root?.blocks?.[0]?.data?.attachments
+	if (Array.isArray(configured)) {
+		return configured.map((id) => byId.get(id)).filter(Boolean)
+	}
+	return root?.attachments ?? []
+}
+
+function buildRevisedMarkdown(existingText, newText, block, nextData) {
+	const clean = stripBlocks(existingText)
+	if (!newText) {
+		if (block?.schema === 'outbox-mr' && typeof nextData?.headSha === 'string' && nextData.headSha) {
+			return clean.replace(/(-\s+\*\*Verified HEAD:\*\*\s+`)[^`]+(`)/, `$1${nextData.headSha.slice(0, 10)}$2`)
+		}
+		return clean
+	}
+	if (/^#+\s/.test(newText)) return newText
+	if (block?.schema === 'outbox-mr') {
+		const heading = clean.split('\n')[0] || `## Open PR: \`${nextData?.title ?? ''}\``
+		const meta = [
+			nextData?.branch ? `- **Branch:** \`${nextData.branch}\` -> \`${nextData.target ?? 'main'}\`` : null,
+			nextData?.headSha ? `- **Verified HEAD:** \`${nextData.headSha.slice(0, 10)}\`` : null,
+			nextData?.worktree ? `- **Worktree:** \`${nextData.worktree}\`` : null,
+		].filter(Boolean).join('\n')
+		return meta ? `${heading}\n\n${meta}\n\n${newText}` : `${heading}\n\n${newText}`
+	}
+	if (/^#+\s/.test(clean)) {
+		const sep = clean.indexOf('\n\n')
+		const header = sep >= 0 ? clean.slice(0, sep) : clean
+		return `${header}\n\n${newText}`
+	}
+	return newText
+}
+
+function reviseDraft(argv) {
+	const { pos, opt } = parseFlags(
+		argv,
+		new Set(['note', 'head', 'url', 'as']),
+		new Set(['attach']),
+		new Set(['replace-attachments']),
+	)
+	const [rawId, ...words] = pos
+	const id = rawId ? String(rawId).replace(/^#/, '') : ''
+	const text = words.length === 1 && words[0] === '-'
+		? readFileSync(0, 'utf8').trim()
+		: words.join(' ').trim()
+	if (!id || (!text && !opt.attach.length && !opt.head && !opt.url && !opt['replace-attachments'])) {
+		die('usage: board revise <id> [<text>|-] [--attach <file>]... [--replace-attachments] [--note <summary>] [--head <sha>] [--url <url>] [--as <profile>]')
+	}
+
+	const thread = vb(['read', id], { json: true })
+	const root = thread?.message
+	if (!root) die(`message #${id} not found`)
+	const profile = opt.as ?? defaultProfile()
+	const block = root.blocks?.[0]
+	const nextData = { ...(block?.data ?? {}) }
+	if (opt.head) nextData.headSha = opt.head
+	if (opt.url) nextData.url = opt.url
+
+	let postedReply = false
+	if (opt.attach.length > 0) {
+		const existingActive = resolveActiveAttachments(thread)
+		const replyText = opt.note ?? (text ? 'Updated draft and attachments.' : 'Updated draft attachments.')
+		const replyId = withPreparedAttachments(opt.attach, (files) => {
+			const args = ['reply', id, '--as', profile, '--label', 'kind=revision']
+			for (const f of files) args.push('--attach', f)
+			args.push(replyText)
+			return vb(args)
+		})
+		postedReply = true
+		const refreshed = vb(['read', id], { json: true })
+		const replyMsg = (refreshed.replies ?? []).find((r) => String(r.id) === String(replyId))
+			?? (refreshed.replies ?? []).at(-1)
+		const newAtts = replyMsg?.attachments ?? []
+		if (opt['replace-attachments']) {
+			nextData.attachments = newAtts.map((a) => a.id)
+		} else {
+			const replacedNames = new Set(newAtts.map((a) => a.name))
+			const keptIds = existingActive.filter((a) => !replacedNames.has(a.name)).map((a) => a.id)
+			nextData.attachments = [...keptIds, ...newAtts.map((a) => a.id)]
+		}
+	} else if (opt['replace-attachments']) {
+		nextData.attachments = []
+	}
+
+	const markdown = buildRevisedMarkdown(root.text, text, block, nextData)
+	const fullBody = block ? withBlock(markdown, `${block.schema}@${block.version}`, nextData) : markdown
+	vb(['edit', id, '-'], { input: fullBody })
+
+	if (!postedReply && opt.note) {
+		vb(['reply', id, '--as', profile, '--label', 'kind=revision', opt.note])
+	}
+
+	const attSummary = Array.isArray(nextData.attachments) ? `, ${nextData.attachments.length} attachment${nextData.attachments.length === 1 ? '' : 's'}` : ''
+	console.log(`revised #${id} in #${root.channel}${attSummary}`)
 }
 
 const MAX_INLINE_BYTES = Math.floor(3.8 * 1024 * 1024)
@@ -611,7 +722,10 @@ function handleEvent(ev) {
 		const attPart = savedAtts.length
 			? `\nAttachments:\n${savedAtts.map((a) => `- ${a.path ?? `board download ${a.id}`} (${a.type || a.name})`).join('\n')}`
 			: ''
-		const msg = `[board] User replied on #${reply.re} (#${reply.channel})${textPart}${attPart}\nRead the full thread with \`board read ${reply.re}\` and revise or reply via \`board reply ${reply.re} "..."\`.`
+		const hint = root?.channel?.startsWith('outbox/') && root?.task?.state === 'blocked'
+			? `Read the full thread with \`board read ${reply.re}\`. To update the draft in place so the Draft copy and attachments stay current, run \`board revise ${reply.re} "<revised text>" [--attach <file>]... [--replace-attachments] [--note "<summary>"]\`; use \`board reply ${reply.re} "..."\` only for discussion.`
+			: `Read the full thread with \`board read ${reply.re}\` and reply via \`board reply ${reply.re} "..."\`.`
+		const msg = `[board] User replied on #${reply.re} (#${reply.channel})${textPart}${attPart}\n${hint}`
 		deliverToPane(target.pane, msg)
 		console.log(new Date().toISOString(), `delivered reply #${reply.id} (root #${reply.re}) -> ${target.pane}`)
 		return true
@@ -667,6 +781,15 @@ function selftest() {
 	console.assert(extractPane({ blocks: [{ schema: 'outbox-mr', data: { pane: 't18h' } }] }) === 't18h', 'extractPane')
 	const parsed = parseFlags(['ISS-1', 'hello', 'world', '--attach', 'a.png', '--attach', 'b.mp4', '--action', 'comment'], new Set(['action']), new Set(['attach']))
 	console.assert(parsed.pos.join(' ') === 'ISS-1 hello world' && parsed.opt.attach.length === 2 && parsed.opt.action === 'comment', 'parseFlags')
+	const revised = buildRevisedMarkdown('## Issue comment: `ISS-1`\n\nOld copy\n\n```json#outbox-linear@1\n{"ticket":"ISS-1","action":"comment"}\n```', 'New copy', { schema: 'outbox-linear', version: 1 }, { ticket: 'ISS-1', action: 'comment' })
+	console.assert(revised === '## Issue comment: `ISS-1`\n\nNew copy', 'buildRevisedMarkdown preserves header')
+	const revisedMr = buildRevisedMarkdown('## Open PR: `fix`\n\n- **Branch:** `a` -> `main`\n- **Verified HEAD:** `1111111111`\n- **Worktree:** `/tmp/r`\n\nOld desc', 'New desc', { schema: 'outbox-mr', version: 1 }, { title: 'fix', branch: 'a', target: 'main', headSha: '2222222222abcdef', worktree: '/tmp/r' })
+	console.assert(revisedMr.includes('`2222222222`') && revisedMr.endsWith('\n\nNew desc'), 'buildRevisedMarkdown updates MR metadata')
+	const resolvedAtts = resolveActiveAttachments({
+		message: { attachments: [{ id: 'a1', name: '1.png' }, { id: 'a2', name: '2.png' }], blocks: [{ schema: 'outbox-linear', data: { attachments: ['a2', 'a3'] } }] },
+		replies: [{ attachments: [{ id: 'a3', name: '3.png' }] }],
+	})
+	console.assert(resolvedAtts.map((a) => a.id).join(',') === 'a2,a3', 'resolveActiveAttachments uses configured ids')
 	console.log('ok')
 }
 
@@ -698,12 +821,14 @@ else if (cmd === 'open') openInspector(rest.includes('--vb'))
 else if (cmd === 'lead') registerLead()
 else if (cmd === 'track') trackWork(rest)
 else if (cmd === 'queue') queue(rest)
+else if (cmd === 'revise' || cmd === 'edit') reviseDraft(rest)
 else if (cmd === 'alert') postAlert(rest)
 else if (cmd === 'claim') {
 	const id = rest[0]
 	if (!id) die('usage: board claim <id>')
 	vb(['tasks', 'claim', id, '--as', CLAIM_PROFILE])
-	console.log(JSON.stringify(vb(['read', id], { json: true }), null, 2))
+	const thread = vb(['read', id], { json: true })
+	console.log(JSON.stringify({ ...thread, activeAttachments: resolveActiveAttachments(thread) }, null, 2))
 } else if (cmd === 'done') {
 	const [id, ...words] = rest
 	const result = words.join(' ').trim()

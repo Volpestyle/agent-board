@@ -30,7 +30,10 @@ arguments for usage.
   - `board queue issue <key> "<text>" [--action comment|issue|update|status_update] [--url <url>] [--attach <file>]...` (alias: `linear`)
   - `board queue pr "<title>" "<description>" [--branch <b>] [--target main] [--attach <file>]...` (alias: `mr`)
   - `board queue chat <channel> "<text>" [--thread <url>] [--mode post|copy] [--attach <file>]...` (alias: `slack`)
-- **Reply & download media:** `board reply <id> "<text>" [--attach <file>]... [--as <role>]` posts into a thread; `board download <attachment-id> [path]` saves an attachment locally (`board watch` also auto-downloads user-pasted reply media to `~/.local/state/board/media/`).
+- **Revise a pending draft in place (text and/or attachments):**
+  `board revise <id> [<text>|-] [--attach <file>]... [--replace-attachments] [--note "<summary>"] [--head <sha>] [--url <url>]`
+  Updates the root draft copy (preserving its header and schema block) and active attachment set live in the UI, instead of posting revised copy only as a thread reply or re-queuing a duplicate item.
+- **Reply & download media:** `board reply <id> "<text>" [--attach <file>]... [--as <role>]` posts into a thread (for discussion, not draft revisions); `board download <attachment-id> [path]` saves an attachment locally (`board watch` also auto-downloads user-pasted reply media to `~/.local/state/board/media/`).
 - **Log alert triage:** `board alert <monitor-id> <severity> <verdict> "<summary>" [--attach <file>]...`
 - **Drive the open UI via WebMCP:**
   - `board ui tools`

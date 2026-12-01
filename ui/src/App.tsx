@@ -790,6 +790,8 @@ export function App() {
 										{g.items.map((m) => {
 											const statusKey = m.task?.state ?? m.labels?.status ?? m.labels?.severity ?? ''
 											const dotClass = statusKey === 'doing' ? 'ready' : statusKey === 'waiting' ? 'blocked' : statusKey === 'done' ? 'completed' : statusKey
+											const cfgAtts = m.blocks?.[0]?.data?.attachments
+											const fileCount = Array.isArray(cfgAtts) ? cfgAtts.length : (m.attachments?.length ?? 0)
 											return (
 												<ListboxItem className="issue-row" key={m.id} value={m.id}>
 													<span className={`dot ${dotClass}`} />
@@ -800,10 +802,10 @@ export function App() {
 															<span>#{canonicalChannel(m.channel)}</span>
 															<span>·</span>
 															<span>{m.by?.profile ?? m.author?.name ?? 'you'}</span>
-															{m.attachments?.length > 0 && (
+															{fileCount > 0 && (
 																<>
 																	<span>·</span>
-																	<span>{m.attachments.length} file{m.attachments.length > 1 ? 's' : ''}</span>
+																	<span>{fileCount} file{fileCount > 1 ? 's' : ''}</span>
 																</>
 															)}
 															<span style={{ marginLeft: 'auto' }}>{ageOf(m.createdAt)}</span>

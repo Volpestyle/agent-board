@@ -175,6 +175,23 @@ function DetailTitle({
 	)
 }
 
+function effectiveAttachments(root: BoardMessage, replies: BoardMessage[]): BoardAttachment[] {
+	const byId = new Map<string, BoardAttachment>()
+	for (const a of root.attachments ?? []) byId.set(a.id, a)
+	for (const r of replies) {
+		for (const a of r.attachments ?? []) byId.set(a.id, a)
+	}
+	const configured = root.blocks?.[0]?.data?.attachments
+	if (Array.isArray(configured)) {
+		const resolved = configured
+			.map((id) => (typeof id === 'string' ? byId.get(id) : undefined))
+			.filter((a): a is BoardAttachment => Boolean(a))
+		if (resolved.length || configured.length === 0) return resolved
+	}
+	if (root.attachments?.length) return root.attachments
+	return [...replies].reverse().find((r) => r.attachments?.length)?.attachments ?? []
+}
+
 function LinkifiedText({ text }: { text: string }) {
 	const parts = text.split(/(https?:\/\/[^\s<>()]+)/g)
 	return (
@@ -577,13 +594,7 @@ export function DetailPane({
 						/>
 					)}
 
-					<AttachmentGallery
-						attachments={
-							root.attachments?.length
-								? root.attachments
-								: [...replies].reverse().find((r) => r.attachments?.length)?.attachments ?? []
-						}
-					/>
+					<AttachmentGallery attachments={effectiveAttachments(root, replies)} />
 
 					<div className="replies">
 						<div className="att-label">
