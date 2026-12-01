@@ -87,6 +87,30 @@ function git(cwd, ...args) {
 	}
 }
 
+function gitRemoteToHttps(remote) {
+	const raw = (remote ?? '').trim()
+	if (!raw) return ''
+	const scp = raw.match(/^[^@]+@([^:]+):(.+?)(?:\.git)?$/)
+	if (scp) return `https://${scp[1]}/${scp[2].replace(/^\/+/, '')}`
+	if (/^ssh:\/\//i.test(raw)) {
+		try {
+			const u = new URL(raw)
+			return `https://${u.hostname}${u.pathname.replace(/\.git$/, '')}`
+		} catch {
+			return ''
+		}
+	}
+	if (/^https?:\/\//i.test(raw)) {
+		try {
+			const u = new URL(raw)
+			return `${u.protocol}//${u.host}${u.pathname.replace(/\.git$/, '')}`
+		} catch {
+			return ''
+		}
+	}
+	return ''
+}
+
 function parseFlags(argv, valueFlags, multiFlags = new Set(), boolFlags = new Set()) {
 	const pos = []
 	const opt = {}
@@ -312,32 +336,39 @@ function queue(argv) {
 	if (kind === 'pr' || kind === 'mr') {
 		const { pos, opt } = parseFlags(
 			rest,
-			new Set(['branch', 'target', 'repo', 'ticket', 'worktree', 'head', 'as', 'pane']),
+			new Set(['branch', 'target', 'repo', 'ticket', 'worktree', 'head', 'mr', 'url', 'action', 'as', 'pane']),
 			new Set(['attach']),
 			new Set(['draft']),
 		)
 		const [title, ...words] = pos
 		const description = words.join(' ').trim()
-		if (!title || !description) die('usage: board queue pr <title> <description> [--branch <b>] [--target main] [--repo <r>] [--ticket <id>] [--worktree <dir>] [--head <sha>] [--draft] [--attach <file>]... [--as <profile>]')
+		if (!title || !description) die('usage: board queue pr <title> <description> [--branch <b>] [--target main] [--repo <r>] [--ticket <id>] [--worktree <dir>] [--head <sha>] [--mr <ref>] [--url <url>] [--action open|comment|update] [--draft] [--attach <file>]... [--as <profile>]')
 		const worktree = opt.worktree ?? (git(cwd, 'rev-parse', '--show-toplevel') || cwd)
 		const branch = opt.branch ?? git(worktree, 'rev-parse', '--abbrev-ref', 'HEAD')
 		const headSha = opt.head ?? git(worktree, 'rev-parse', 'HEAD')
 		if (!branch || !headSha) die('could not determine git branch/HEAD; pass --branch and --head or run inside a git worktree')
 		const target = opt.target ?? 'main'
 		const repo = opt.repo ?? basename(worktree)
+		const repoUrl = gitRemoteToHttps(git(worktree, 'remote', 'get-url', 'origin')) || undefined
 		const ticket = opt.ticket ?? (branch.match(TICKET_ID_I)?.[1]?.toUpperCase() || title.match(TICKET_ID)?.[1])
+		const mr = opt.mr ?? title.match(/(?<![A-Za-z0-9/])(!\d+)\b/)?.[1]
+		const action = opt.action ?? 'open'
 		const profile = opt.as ?? defaultProfile()
 		const channel = 'outbox/pr'
 		const labelWord = kind === 'mr' ? 'MR' : 'PR'
+		const heading = action === 'open' ? `Open ${labelWord}: \`${title}\`` : `${labelWord} ${action}: \`${title}\``
+		const holdReason = action === 'open'
+			? `Approve push ${headSha.slice(0, 8)} and ${labelWord} for ${branch}`
+			: `Approve ${labelWord} ${action} on ${mr ?? branch}`
 		const id = queueTask({
 			channel,
 			profile,
-			labels: { status: 'pending-approval', repo, ticket, action: 'create-pr' },
+			labels: { status: 'pending-approval', repo, ticket, action: action === 'open' ? 'create-pr' : `${action}-pr` },
 			attachments: opt.attach,
-			markdown: `## Open ${labelWord}: \`${title}\`\n\n- **Branch:** \`${branch}\` -> \`${target}\`\n- **Verified HEAD:** \`${headSha.slice(0, 10)}\`\n- **Worktree:** \`${worktree}\`\n\n${description}`,
+			markdown: `## ${heading}\n\n- **Branch:** \`${branch}\` -> \`${target}\`\n- **Verified HEAD:** \`${headSha.slice(0, 10)}\`\n- **Worktree:** \`${worktree}\`\n\n${description}`,
 			schema: 'outbox-mr@1',
-			data: { title, branch, target, headSha, worktree, repo, ticket, draft: Boolean(opt.draft), pane: opt.pane ?? pane },
-			holdReason: `Approve push ${headSha.slice(0, 8)} and ${labelWord} for ${branch}`,
+			data: { title, branch, target, headSha, worktree, repo, repoUrl, mr, url: opt.url, action: action === 'open' ? undefined : action, ticket, draft: Boolean(opt.draft), pane: opt.pane ?? pane },
+			holdReason,
 		})
 		return console.log(`queued #${id} in #${channel} (${branch} @ ${headSha.slice(0, 8)}, blocked awaiting approval)`)
 	}

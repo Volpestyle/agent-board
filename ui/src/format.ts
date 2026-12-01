@@ -58,17 +58,76 @@ export function issueUrlFor(ticket: string, issueUrlTemplate?: string): string |
 	return issueUrlTemplate.replace('{id}', encodeURIComponent(id))
 }
 
-export function primaryLinkOf(m: BoardMessage, issueUrlTemplate?: string): { ticket?: string; url?: string; ticketHref?: string; href?: string } {
+export function prUrlFor(ref: string, repoUrl?: string): string | undefined {
+	const clean = ref.trim()
+	if (!clean) return undefined
+	if (/^https?:\/\//i.test(clean)) return clean
+	const base = (repoUrl ?? '').trim().replace(/\/+$/, '')
+	if (!base) return undefined
+	const bang = clean.match(/^!(\d+)$/)
+	if (bang) return `${base}/-/merge_requests/${bang[1]}`
+	const num = clean.match(/^#?(\d+)$/)
+	if (num) return /gitlab/i.test(base) ? `${base}/-/merge_requests/${num[1]}` : `${base}/pull/${num[1]}`
+	return undefined
+}
+
+export interface PrimaryLinks {
+	ticket?: string
+	ticketHref?: string
+	url?: string
+	threadUrl?: string
+	repoUrl?: string
+	mrRef?: string
+	mrHref?: string
+	titleHref?: string
+}
+
+export function primaryLinkOf(
+	m: BoardMessage,
+	issueUrlTemplate?: string,
+	repoUrls?: Record<string, string>,
+): PrimaryLinks {
 	const d = m.blocks?.[0]?.data
+	const ch = canonicalChannel(m.channel)
 	const ticket = typeof d?.ticket === 'string' && d.ticket.trim()
 		? d.ticket.trim()
 		: typeof m.labels?.ticket === 'string' && m.labels.ticket.trim()
 			? m.labels.ticket.trim()
 			: undefined
 	const url = typeof d?.url === 'string' && /^https?:\/\//i.test(d.url.trim()) ? d.url.trim() : undefined
-	const isNewIssue = d?.action === 'issue'
+	const threadUrl = typeof d?.thread === 'string' && /^https?:\/\//i.test(d.thread.trim()) ? d.thread.trim() : undefined
+	const isNewIssue = ch === 'outbox/issues' && d?.action === 'issue'
 	const ticketHref = ticket && !isNewIssue ? issueUrlFor(ticket, issueUrlTemplate) : undefined
-	return { ticket, url, ticketHref, href: url ?? ticketHref }
+	const rawRepoUrl = typeof d?.repoUrl === 'string' && /^https?:\/\//i.test(d.repoUrl.trim())
+		? d.repoUrl.trim().replace(/\/+$/, '')
+		: typeof d?.worktree === 'string' && repoUrls?.[d.worktree]
+			? repoUrls[d.worktree].replace(/\/+$/, '')
+			: undefined
+	const title = titleOf(m)
+	const explicitMr = typeof d?.mr === 'string' && d.mr.trim() ? d.mr.trim() : undefined
+	const bangMatch = title.match(/(?<![A-Za-z0-9/])(!\d+)\b/)
+	const hashMatch = ch === 'outbox/pr' && rawRepoUrl && !/gitlab/i.test(rawRepoUrl)
+		? title.match(/(?<![A-Za-z0-9/])(#\d+)\b/)
+		: null
+	const mrRef = explicitMr ?? bangMatch?.[1] ?? hashMatch?.[1]
+	const mrHref = (ch === 'outbox/pr' && url) ? url : (mrRef ? prUrlFor(mrRef, rawRepoUrl) : undefined)
+
+	let titleHref: string | undefined
+	if (ch === 'outbox/issues') titleHref = url ?? ticketHref
+	else if (ch === 'outbox/pr') titleHref = url ?? mrHref
+	else if (ch === 'outbox/chat') titleHref = url ?? threadUrl
+	else titleHref = url
+
+	return {
+		ticket,
+		ticketHref,
+		url,
+		threadUrl,
+		repoUrl: rawRepoUrl,
+		mrRef,
+		mrHref,
+		titleHref,
+	}
 }
 
 export function ageOf(iso: string): string {

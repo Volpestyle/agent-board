@@ -46,6 +46,7 @@ export function App() {
 	const [messages, setMessages] = useState<Record<string, BoardMessage>>({})
 	const [channels, setChannels] = useState<string[]>(DEFAULT_CHANNELS)
 	const [panes, setPanes] = useState<Record<string, PaneInfo>>({})
+	const [repoUrls, setRepoUrls] = useState<Record<string, string>>({})
 	const [issueUrlTemplate, setIssueUrlTemplate] = useState<string>('')
 	const [view, setView] = useState<NavView>('inbox')
 	const [filter, setFilter] = useState<FilterMode>('open')
@@ -96,6 +97,7 @@ export function App() {
 			])
 			setChannels([...chSet])
 			setPanes(snap.panes ?? {})
+			if (snap.repoUrls) setRepoUrls((cur) => ({ ...cur, ...snap.repoUrls }))
 			if (snap.leadPane !== undefined) setLeadPane(snap.leadPane ?? null)
 			if (snap.config?.issueUrlTemplate) setIssueUrlTemplate(snap.config.issueUrlTemplate)
 			if (snap.cursor) setCursor(snap.cursor)
@@ -156,6 +158,7 @@ export function App() {
 				setMessages((cur) => mergeNewest(cur, [res.message]))
 				setThreadReplies((cur) => ({ ...cur, [selectedId]: res.replies ?? [] }))
 				if (res.panes) setPanes(res.panes)
+				if (res.repoUrls) setRepoUrls((cur) => ({ ...cur, ...res.repoUrls }))
 				if (res.leadPane !== undefined) setLeadPane(res.leadPane ?? null)
 			})
 			.catch(() => {})
@@ -830,6 +833,7 @@ export function App() {
 							leadPane={leadPane}
 							pendingReply={Boolean(selectedId && pendingDelivery[selectedId])}
 							issueUrlTemplate={issueUrlTemplate}
+							repoUrls={repoUrls}
 							replyDraft={replyDraft}
 							onReplyDraftChange={setReplyDraft}
 							editingDraft={editingDraft}

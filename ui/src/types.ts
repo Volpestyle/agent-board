@@ -75,6 +75,7 @@ export interface SnapshotResponse {
 	cursor: string | null
 	panes: Record<string, PaneInfo>
 	leadPane?: string | null
+	repoUrls?: Record<string, string>
 	config?: { issueUrlTemplate?: string }
 }
 
@@ -84,6 +85,7 @@ export interface ThreadResponse {
 	cursor: string
 	panes: Record<string, PaneInfo>
 	leadPane?: string | null
+	repoUrls?: Record<string, string>
 }
 
 export interface BoardEvent {

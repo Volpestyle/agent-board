@@ -24,6 +24,7 @@ interface DetailPaneProps {
 	leadPane?: string | null
 	pendingReply?: boolean
 	issueUrlTemplate?: string
+	repoUrls?: Record<string, string>
 	replyDraft: string
 	onReplyDraftChange: (v: string) => void
 	editingDraft: boolean
@@ -45,12 +46,14 @@ function MetadataStrip({
 	panes,
 	leadPane,
 	issueUrlTemplate,
+	repoUrls,
 	onFocusPane,
 }: {
 	msg: BoardMessage
 	panes: Record<string, PaneInfo>
 	leadPane?: string | null
 	issueUrlTemplate?: string
+	repoUrls?: Record<string, string>
 	onFocusPane: (paneId: string) => Promise<void>
 }) {
 	const block = msg.blocks?.[0]
@@ -59,15 +62,18 @@ function MetadataStrip({
 	const entries: Array<{ k: string; v: string; href?: string; onClick?: () => void }> = []
 
 	const isIssueOutbox = canonicalChannel(msg.channel) === 'outbox/issues'
-	const link = primaryLinkOf(msg, issueUrlTemplate)
-	const issueHref = isIssueOutbox ? link.href : (link.ticketHref ?? link.href)
+	const link = primaryLinkOf(msg, issueUrlTemplate, repoUrls)
+	const issueHref = isIssueOutbox ? (link.url ?? link.ticketHref) : link.ticketHref
 
 	if (typeof d.ticket === 'string' && d.ticket) {
 		entries.push({ k: 'Issue', v: d.ticket, href: issueHref })
 	}
 	if (typeof d.status === 'string' && d.status) entries.push({ k: 'Status', v: d.status })
-	if (typeof d.mr === 'string' && d.mr) entries.push({ k: 'PR / MR', v: d.mr })
-	if (link.url && (!d.ticket || link.url !== issueHref)) {
+	if (link.mrRef) entries.push({ k: 'PR / MR', v: link.mrRef, href: link.mrHref })
+	if (link.threadUrl) {
+		entries.push({ k: 'Thread', v: link.threadUrl.replace(/^https?:\/\//i, ''), href: link.threadUrl })
+	}
+	if (link.url && link.url !== issueHref && link.url !== link.mrHref && link.url !== link.threadUrl) {
 		entries.push({ k: 'Link', v: link.url.replace(/^https?:\/\//i, ''), href: link.url })
 	}
 	if (typeof d.monitorId === 'string' && d.monitorId) {
@@ -76,7 +82,7 @@ function MetadataStrip({
 	if (typeof d.action === 'string' && d.action) entries.push({ k: 'Action', v: d.action })
 	if (typeof d.severity === 'string' && d.severity) entries.push({ k: 'Severity', v: d.severity })
 	if (typeof d.verdict === 'string' && d.verdict) entries.push({ k: 'Verdict', v: d.verdict })
-	if (typeof d.repo === 'string' && d.repo) entries.push({ k: 'Repo', v: d.repo })
+	if (typeof d.repo === 'string' && d.repo) entries.push({ k: 'Repo', v: d.repo, href: link.repoUrl })
 	if (typeof d.branch === 'string' && d.branch) {
 		entries.push({ k: 'Branch', v: `${d.branch}${d.target ? ` -> ${d.target}` : ''}` })
 	}
@@ -127,19 +133,19 @@ function MetadataStrip({
 function DetailTitle({
 	root,
 	issueUrlTemplate,
+	repoUrls,
 }: {
 	root: BoardMessage
 	issueUrlTemplate?: string
+	repoUrls?: Record<string, string>
 }) {
 	const title = titleOf(root)
-	const { ticket, ticketHref, href } = primaryLinkOf(root, issueUrlTemplate)
-	if (!href) return <h1 className="detail-title">{title}</h1>
+	const link = primaryLinkOf(root, issueUrlTemplate, repoUrls)
 
-	const isIssueOutbox = canonicalChannel(root.channel) === 'outbox/issues'
-	if (isIssueOutbox) {
+	if (link.titleHref) {
 		return (
 			<h1 className="detail-title">
-				<a className="detail-title-link" href={href} target="_blank" rel="noreferrer" title={href}>
+				<a className="detail-title-link" href={link.titleHref} target="_blank" rel="noreferrer" title={link.titleHref}>
 					{title}
 					<span className="ext-arrow" aria-hidden="true"> ↗</span>
 				</a>
@@ -147,32 +153,39 @@ function DetailTitle({
 		)
 	}
 
-	if (ticket) {
-		const escaped = ticket.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+	const spans: Array<{ start: number; end: number; href: string }> = []
+	const tryAddToken = (token?: string, href?: string) => {
+		if (!token || !href) return
+		const escaped = token.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
 		const match = new RegExp(`(?<![A-Za-z0-9-])${escaped}(?![A-Za-z0-9-])`, 'i').exec(title)
-		const inlineHref = ticketHref ?? href
-		if (match && inlineHref) {
-			return (
-				<h1 className="detail-title">
-					{title.slice(0, match.index)}
-					<a className="detail-title-link" href={inlineHref} target="_blank" rel="noreferrer" title={inlineHref}>
-						{title.slice(match.index, match.index + match[0].length)}
-						<span className="ext-arrow" aria-hidden="true"> ↗</span>
-					</a>
-					{title.slice(match.index + match[0].length)}
-				</h1>
-			)
-		}
+		if (!match) return
+		const start = match.index
+		const end = start + match[0].length
+		if (spans.some((s) => start < s.end && end > s.start)) return
+		spans.push({ start, end, href })
 	}
 
-	return (
-		<h1 className="detail-title">
-			<a className="detail-title-link" href={href} target="_blank" rel="noreferrer" title={href}>
-				{title}
+	tryAddToken(link.mrRef, link.mrHref)
+	tryAddToken(link.ticket, link.ticketHref)
+	spans.sort((a, b) => a.start - b.start)
+
+	if (!spans.length) return <h1 className="detail-title">{title}</h1>
+
+	const nodes: React.ReactNode[] = []
+	let cursor = 0
+	for (const s of spans) {
+		if (s.start > cursor) nodes.push(title.slice(cursor, s.start))
+		nodes.push(
+			<a key={s.start} className="detail-title-link" href={s.href} target="_blank" rel="noreferrer" title={s.href}>
+				{title.slice(s.start, s.end)}
 				<span className="ext-arrow" aria-hidden="true"> ↗</span>
-			</a>
-		</h1>
-	)
+			</a>,
+		)
+		cursor = s.end
+	}
+	if (cursor < title.length) nodes.push(title.slice(cursor))
+
+	return <h1 className="detail-title">{nodes}</h1>
 }
 
 function effectiveAttachments(root: BoardMessage, replies: BoardMessage[]): BoardAttachment[] {
@@ -216,6 +229,7 @@ export function DetailPane({
 	leadPane,
 	pendingReply,
 	issueUrlTemplate,
+	repoUrls,
 	replyDraft,
 	onReplyDraftChange,
 	editingDraft,
@@ -385,10 +399,10 @@ export function DetailPane({
 	}
 
 	const badgeId = badgeIdOf(root)
-	const link = primaryLinkOf(root, issueUrlTemplate)
+	const link = primaryLinkOf(root, issueUrlTemplate, repoUrls)
 	const isIssueOutbox = canonicalChannel(root.channel) === 'outbox/issues'
 	const badgeHref = link.ticket && badgeId === link.ticket
-		? (isIssueOutbox ? link.href : (link.ticketHref ?? link.href))
+		? (isIssueOutbox ? (link.url ?? link.ticketHref) : link.ticketHref)
 		: undefined
 	const topAttachments = effectiveAttachments(root, replies)
 	const seenMedia = new Set<string>()
@@ -494,7 +508,7 @@ export function DetailPane({
 
 			<div className="detail-scroll" ref={scrollRef}>
 				<div className="detail-inner">
-					<DetailTitle root={root} issueUrlTemplate={issueUrlTemplate} />
+					<DetailTitle root={root} issueUrlTemplate={issueUrlTemplate} repoUrls={repoUrls} />
 					<div className="detail-byline">
 						<span>{authorName(root)}</span>
 						<span>·</span>
@@ -538,6 +552,7 @@ export function DetailPane({
 						panes={panes}
 						leadPane={leadPane}
 						issueUrlTemplate={issueUrlTemplate}
+						repoUrls={repoUrls}
 						onFocusPane={onFocusPane}
 					/>
 

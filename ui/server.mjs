@@ -94,6 +94,62 @@ async function livePanesAsync() {
 	}
 }
 
+const repoUrlCache = new Map()
+
+function gitRemoteToHttps(remote) {
+	const raw = (remote ?? '').trim()
+	if (!raw) return ''
+	const scp = raw.match(/^[^@]+@([^:]+):(.+?)(?:\.git)?$/)
+	if (scp) return `https://${scp[1]}/${scp[2].replace(/^\/+/, '')}`
+	if (/^ssh:\/\//i.test(raw)) {
+		try {
+			const u = new URL(raw)
+			return `https://${u.hostname}${u.pathname.replace(/\.git$/, '')}`
+		} catch {
+			return ''
+		}
+	}
+	if (/^https?:\/\//i.test(raw)) {
+		try {
+			const u = new URL(raw)
+			return `${u.protocol}//${u.host}${u.pathname.replace(/\.git$/, '')}`
+		} catch {
+			return ''
+		}
+	}
+	return ''
+}
+
+function resolveRepoUrl(worktree) {
+	if (!worktree || typeof worktree !== 'string') return ''
+	if (repoUrlCache.has(worktree)) return repoUrlCache.get(worktree)
+	let resolved = ''
+	if (existsSync(worktree)) {
+		try {
+			const remote = execFileSync('git', ['-C', worktree, 'remote', 'get-url', 'origin'], {
+				encoding: 'utf8',
+				stdio: ['ignore', 'pipe', 'pipe'],
+			}).trim()
+			resolved = gitRemoteToHttps(remote)
+		} catch {}
+	}
+	repoUrlCache.set(worktree, resolved)
+	return resolved
+}
+
+function collectRepoUrls(items) {
+	const out = {}
+	for (const item of items) {
+		const m = item?.message ?? item
+		const d = m?.blocks?.[0]?.data
+		const wt = typeof d?.worktree === 'string' ? d.worktree : ''
+		if (!wt || wt in out) continue
+		const u = (typeof d?.repoUrl === 'string' && d.repoUrl) || resolveRepoUrl(wt)
+		if (u) out[wt] = u
+	}
+	return out
+}
+
 const sseClients = new Set()
 let lastPanesPayload = ''
 let panePollTimer = null
@@ -233,15 +289,19 @@ async function handleApi(req, res, url) {
 				channelMap[ch] = []
 			}
 		}))
+		const tasks = tasksRes.tasks ?? tasksRes.threads ?? []
+		const activity = feedRes.threads ?? []
+		const repoUrls = collectRepoUrls([...tasks, ...activity, ...Object.values(channelMap).flat()])
 		return json(res, 200, {
 			me,
 			channels,
-			tasks: tasksRes.tasks ?? tasksRes.threads ?? [],
-			activity: feedRes.threads ?? [],
+			tasks,
+			activity,
 			byChannel: channelMap,
 			cursor: feedRes.cursor ?? null,
 			panes: livePanes(),
 			leadPane: readLeadPane(),
+			repoUrls,
 			config: { issueUrlTemplate: ISSUE_URL_TEMPLATE },
 		})
 	}
@@ -249,7 +309,12 @@ async function handleApi(req, res, url) {
 	const threadMatch = path.match(/^\/ui-api\/thread\/([^/]+)$/)
 	if (req.method === 'GET' && threadMatch) {
 		const data = await b.thread(decodeURIComponent(threadMatch[1]), { limit: 200 })
-		return json(res, 200, { ...data, panes: livePanes(), leadPane: readLeadPane() })
+		return json(res, 200, {
+			...data,
+			panes: livePanes(),
+			leadPane: readLeadPane(),
+			repoUrls: collectRepoUrls([data.message]),
+		})
 	}
 
 	const focusPaneMatch = path.match(/^\/ui-api\/panes\/([^/]+)\/focus$/)
