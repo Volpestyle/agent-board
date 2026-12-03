@@ -320,6 +320,21 @@ export function App() {
 		}
 	}, [notify])
 
+	const handleDelete = useCallback(async (id: string) => {
+		try {
+			await api.delete(id)
+			setMessages((cur) => {
+				if (!cur[id]) return cur
+				const next = { ...cur }
+				next[id] = { ...cur[id], deleted: true }
+				return next
+			})
+			notify(`Deleted #${id}`)
+		} catch (e) {
+			notify((e as Error).message, true)
+		}
+	}, [notify])
+
 	const handleReopen = useCallback(async (id: string) => {
 		try {
 			const { message } = await api.reopen(id)
@@ -841,6 +856,7 @@ export function App() {
 							onEditDraft={handleEditDraft}
 							onApprove={handleApprove}
 							onCancel={handleCancel}
+							onDelete={handleDelete}
 							onReopen={handleReopen}
 							onWorkStatus={handleWorkStatus}
 							onReply={handleReply}
@@ -902,6 +918,15 @@ export function App() {
 									>
 										<span>Cancel selected (#{selectedRoot.id})</span>
 										<CommandShortcut>x</CommandShortcut>
+									</CommandItem>
+								)}
+								{selectedRoot && (
+									<CommandItem
+										className="cmd-item"
+										value="delete-selected"
+										onSelect={() => { setCmdOpen(false); void handleDelete(selectedRoot.id) }}
+									>
+										<span>Delete selected (#{selectedRoot.id})</span>
 									</CommandItem>
 								)}
 								<CommandItem

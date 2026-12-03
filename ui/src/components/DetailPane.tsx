@@ -32,6 +32,7 @@ interface DetailPaneProps {
 	onEditDraft: (id: string, fullText: string) => Promise<void>
 	onApprove: (id: string) => Promise<void>
 	onCancel: (id: string) => Promise<void>
+	onDelete: (id: string) => Promise<void>
 	onReopen: (id: string) => Promise<void>
 	onWorkStatus: (id: string, status: string) => Promise<void>
 	onReply: (id: string, text: string, attachments?: string[]) => Promise<void>
@@ -237,6 +238,7 @@ export function DetailPane({
 	onEditDraft,
 	onApprove,
 	onCancel,
+	onDelete,
 	onReopen,
 	onWorkStatus,
 	onReply,
@@ -503,6 +505,20 @@ export function DetailPane({
 							Reopen
 						</Button>
 					)}
+
+					<Button
+						className="btn danger icon-only-btn"
+						aria-label={`Delete item #${root.id}`}
+						title="Delete item"
+						data-agent-confirm={`Delete item #${root.id} (${titleOf(root)})?`}
+						onClick={() => onDelete(root.id)}
+					>
+						<svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+							<path d="M3 6h18" />
+							<path d="M8 6V4a1 1 0 0 1 1-1h6a1 1 0 0 1 1 1v2" />
+							<path d="M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6" />
+						</svg>
+					</Button>
 				</div>
 			</div>
 

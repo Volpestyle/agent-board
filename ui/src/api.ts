@@ -38,6 +38,7 @@ export const api = {
 		return data as { attachment: BoardAttachment }
 	},
 	edit: (id: string, text: string) => req<{ message: BoardMessage }>(`/ui-api/messages/${encodeURIComponent(id)}/edit`, { method: 'POST', body: JSON.stringify({ text }) }),
+	delete: (id: string) => req<{ ok: true }>(`/ui-api/messages/${encodeURIComponent(id)}/delete`, { method: 'POST', body: '{}' }),
 	setWorkStatus: (id: string, status: string) => req<{ message: BoardMessage }>(`/ui-api/work/${encodeURIComponent(id)}/status`, { method: 'POST', body: JSON.stringify({ status }) }),
 	react: (id: string, emoji: string, remove = false) => req<{ ok: true }>(`/ui-api/threads/${encodeURIComponent(id)}/react`, { method: 'POST', body: JSON.stringify({ emoji, remove }) }),
 	post: (channel: string, text: string) => req<{ message: BoardMessage }>(`/ui-api/channels/${encodeURIComponent(channel)}/post`, { method: 'POST', body: JSON.stringify({ text }) }),

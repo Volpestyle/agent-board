@@ -572,6 +572,9 @@ a:hover { text-decoration-color: var(--soft); }
   background: color-mix(in srgb, var(--blocker) 12%, var(--bg));
   border-color: color-mix(in srgb, var(--blocker) 50%, var(--line));
 }
+.btn.icon-only-btn {
+  padding: 6px 8px;
+}
 
 .detail-scroll {
   flex: 1;

@@ -415,7 +415,7 @@ async function handleApi(req, res, url) {
 	const cancelMatch = path.match(/^\/ui-api\/tasks\/([^/]+)\/cancel$/)
 	if (req.method === 'POST' && cancelMatch) {
 		const body = await readJson(req)
-		const m = await b.tasks.cancel(decodeURIComponent(cancelMatch[1]), body.reason ? { reason: String(body.reason) } : undefined)
+		const m = await b.tasks.cancel(decodeURIComponent(cancelMatch[1]), body.reason ? String(body.reason) : undefined)
 		return json(res, 200, { message: m })
 	}
 
@@ -496,7 +496,11 @@ async function handleApi(req, res, url) {
 
 	const delMatch = path.match(/^\/ui-api\/messages\/([^/]+)\/delete$/)
 	if (req.method === 'POST' && delMatch) {
-		await b.delete(decodeURIComponent(delMatch[1]))
+		const id = decodeURIComponent(delMatch[1])
+		try {
+			await b.tasks.cancel(id, 'Deleted by user')
+		} catch {}
+		await b.delete(id)
 		return json(res, 200, { ok: true })
 	}
 
