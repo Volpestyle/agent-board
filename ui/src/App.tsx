@@ -71,6 +71,8 @@ export function App() {
 		}
 	})
 	const [toast, setToast] = useState<{ text: string; err?: boolean } | null>(null)
+	const [clearConfirm, setClearConfirm] = useState<{ ids: string[]; scope?: string } | null>(null)
+	const [clearing, setClearing] = useState(false)
 	const replyInputRef = useRef<HTMLTextAreaElement | null>(null)
 	const searchInputRef = useRef<HTMLInputElement | null>(null)
 
@@ -173,10 +175,26 @@ export function App() {
 		[messages],
 	)
 
-	const blockedCount = useMemo(
-		() => roots.filter((m) => m.task?.state === 'blocked').length,
+	const blockedItems = useMemo(
+		() => roots.filter((m) => m.task?.state === 'blocked'),
 		[roots],
 	)
+
+	const blockedCount = blockedItems.length
+
+	const clearTarget = useMemo(() => {
+		if (view === 'inbox' || view === 'tasks') {
+			return { ids: blockedItems.map((m) => m.id), scope: undefined as string | undefined }
+		}
+		if (view.startsWith('ch:outbox/')) {
+			const ch = canonicalChannel(view.slice(3))
+			return {
+				ids: blockedItems.filter((m) => canonicalChannel(m.channel) === ch).map((m) => m.id),
+				scope: `#${ch}`,
+			}
+		}
+		return { ids: [] as string[], scope: undefined as string | undefined }
+	}, [blockedItems, view])
 
 	const activeWorkCount = useMemo(
 		() => roots.filter((m) => m.channel === 'work' && m.labels?.status !== 'done').length,
@@ -334,6 +352,34 @@ export function App() {
 			notify((e as Error).message, true)
 		}
 	}, [notify])
+
+	const handleClearQueued = useCallback(async () => {
+		if (!clearConfirm || !clearConfirm.ids.length || clearing) return
+		setClearing(true)
+		try {
+			const { cleared, failed } = await api.clearQueued(clearConfirm.ids)
+			if (cleared.length) {
+				setMessages((cur) => {
+					const next = { ...cur }
+					for (const id of cleared) {
+						if (next[id]) next[id] = { ...next[id], deleted: true }
+					}
+					return next
+				})
+			}
+			setClearConfirm(null)
+			if (failed.length) {
+				notify(`Cleared ${cleared.length}, failed ${failed.length}`, true)
+			} else {
+				const n = cleared.length
+				notify(`Cleared ${n} queued ${n === 1 ? 'item' : 'items'}`)
+			}
+		} catch (e) {
+			notify((e as Error).message, true)
+		} finally {
+			setClearing(false)
+		}
+	}, [clearConfirm, clearing, notify])
 
 	const handleReopen = useCallback(async (id: string) => {
 		try {
@@ -504,7 +550,7 @@ export function App() {
 
 	useEffect(() => {
 		const onKeyDown = (e: KeyboardEvent) => {
-			if (cmdOpen || e.metaKey || e.ctrlKey || e.altKey || document.querySelector('.lightbox')) return
+			if (cmdOpen || clearConfirm || e.metaKey || e.ctrlKey || e.altKey || document.querySelector('.lightbox')) return
 			if (e.key === 'Escape') {
 				if (editingDraft) {
 					e.preventDefault()
@@ -581,7 +627,7 @@ export function App() {
 		}
 		window.addEventListener('keydown', onKeyDown, true)
 		return () => window.removeEventListener('keydown', onKeyDown, true)
-	}, [cmdOpen, editingDraft, focusPane, visibleItems.length, moveNav, moveSelection, selectedRoot, handleApprove, handleCancel, toggleTheme])
+	}, [cmdOpen, clearConfirm, editingDraft, focusPane, visibleItems.length, moveNav, moveSelection, selectedRoot, handleApprove, handleCancel, toggleTheme])
 
 	const showFilter = view === 'work' || view === 'tasks' || view === 'ch:work' || view.startsWith('ch:outbox/')
 	const viewTitle =
@@ -734,18 +780,30 @@ export function App() {
 							<div className="list-title-row">
 								<span className="list-title">{viewTitle}</span>
 								<span className="list-sub">{visibleItems.length}</span>
-								<Button
-									className="icon-btn icon-only"
-									style={{ marginLeft: 'auto' }}
-									onClick={() => loadSnapshot()}
-									aria-label="Refresh board"
-									title="Refresh board"
-								>
-									<svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-										<path d="M21 12a9 9 0 1 1-2.64-6.36" />
-										<path d="M21 3v6h-6" />
-									</svg>
-								</Button>
+								<div className="list-head-actions">
+									{clearTarget.ids.length > 0 && (
+										<Button
+											className="icon-btn danger"
+											onClick={() => setClearConfirm(clearTarget)}
+											data-agent-confirm={`Clear ${clearTarget.ids.length} queued ${clearTarget.ids.length === 1 ? 'item' : 'items'}${clearTarget.scope ? ` in ${clearTarget.scope}` : ''}?`}
+											aria-label={`Clear ${clearTarget.ids.length} queued ${clearTarget.ids.length === 1 ? 'item' : 'items'}${clearTarget.scope ? ` in ${clearTarget.scope}` : ''}`}
+											title={`Wipe all ${clearTarget.ids.length} queued ${clearTarget.ids.length === 1 ? 'item' : 'items'}${clearTarget.scope ? ` in ${clearTarget.scope}` : ''}`}
+										>
+											Clear
+										</Button>
+									)}
+									<Button
+										className="icon-btn icon-only"
+										onClick={() => loadSnapshot()}
+										aria-label="Refresh board"
+										title="Refresh board"
+									>
+										<svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+											<path d="M21 12a9 9 0 1 1-2.64-6.36" />
+											<path d="M21 3v6h-6" />
+										</svg>
+									</Button>
+								</div>
 							</div>
 
 							<div className="search-wrap">
@@ -929,6 +987,18 @@ export function App() {
 										<span>Delete selected (#{selectedRoot.id})</span>
 									</CommandItem>
 								)}
+								{blockedCount > 0 && (
+									<CommandItem
+										className="cmd-item"
+										value="clear-queued"
+										onSelect={() => {
+											setCmdOpen(false)
+											setClearConfirm({ ids: blockedItems.map((m) => m.id) })
+										}}
+									>
+										<span>Clear all queued ({blockedCount})</span>
+									</CommandItem>
+								)}
 								<CommandItem
 									className="cmd-item"
 									value="toggle-theme"
@@ -970,6 +1040,36 @@ export function App() {
 							</CommandGroup>
 						</CommandList>
 					</Command>
+				</DialogContent>
+			</Dialog>
+
+			<Dialog open={Boolean(clearConfirm)} onOpenChange={(open) => { if (!open && !clearing) setClearConfirm(null) }}>
+				<DialogBackdrop className="backdrop" />
+				<DialogContent className="confirm-dialog">
+					{clearConfirm && (
+						<>
+							<DialogTitle className="confirm-title">
+								Clear {clearConfirm.ids.length} queued {clearConfirm.ids.length === 1 ? 'item' : 'items'}
+								{clearConfirm.scope ? ` in ${clearConfirm.scope}` : ''}?
+							</DialogTitle>
+							<p className="confirm-body">
+								This cancels and removes {clearConfirm.ids.length === 1 ? 'this pending draft' : `all ${clearConfirm.ids.length} pending drafts`} from the queue. This cannot be undone.
+							</p>
+							<div className="confirm-actions">
+								<Button className="btn" disabled={clearing} onClick={() => setClearConfirm(null)}>
+									Cancel
+								</Button>
+								<Button
+									className="btn danger"
+									disabled={clearing}
+									data-agent-confirm={`Confirm clearing ${clearConfirm.ids.length} queued ${clearConfirm.ids.length === 1 ? 'item' : 'items'}`}
+									onClick={() => void handleClearQueued()}
+								>
+									{clearing ? 'Clearing...' : clearConfirm.ids.length === 1 ? 'Clear item' : `Clear all (${clearConfirm.ids.length})`}
+								</Button>
+							</div>
+						</>
+					)}
 				</DialogContent>
 			</Dialog>
 

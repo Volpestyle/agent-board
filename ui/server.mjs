@@ -504,6 +504,35 @@ async function handleApi(req, res, url) {
 		return json(res, 200, { ok: true })
 	}
 
+	if (req.method === 'POST' && path === '/ui-api/tasks/clear') {
+		const body = await readJson(req)
+		let ids = Array.isArray(body.ids)
+			? [...new Set(body.ids.map((x) => String(x).trim()).filter(Boolean))]
+			: null
+		if (!ids) {
+			const tasksRes = await b.tasks.list({ state: 'blocked', limit: 200 })
+			const list = tasksRes.tasks ?? tasksRes.threads ?? []
+			ids = list
+				.map((item) => item?.message ?? item)
+				.filter((m) => m?.id && !m.deleted && m.task?.state === 'blocked')
+				.map((m) => String(m.id))
+		}
+		const cleared = []
+		const failed = []
+		for (const id of ids) {
+			try {
+				try {
+					await b.tasks.cancel(id, 'Cleared by user')
+				} catch {}
+				await b.delete(id)
+				cleared.push(id)
+			} catch (e) {
+				failed.push({ id, error: e.message ?? String(e) })
+			}
+		}
+		return json(res, 200, { cleared, failed })
+	}
+
 	const postMatch = path.match(/^\/ui-api\/channels\/(.+)\/post$/)
 	if (req.method === 'POST' && postMatch) {
 		const body = await readJson(req)
