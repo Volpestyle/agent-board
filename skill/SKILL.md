@@ -21,6 +21,10 @@ arguments for usage.
 
 - **Open the UI:** `board open` opens or focuses `http://127.0.0.1:4101` (`board open --vb` for
   the stock Vercel Board inspector at `http://127.0.0.1:4100`).
+- **Open the terminal UI:** `board tui` shows the same board in the current terminal (views, list,
+  and the selected item; `a` approve, `e` edit, `r` reply, `?` for every key). `board tui mcp` is
+  an MCP server (`snapshot`, `act`) for the board running in the user's terminal: agents can read
+  and navigate it, but approving, canceling, deleting, and clearing are refused.
 - **Register fallback lead pane:** `board lead` records `$HC_TERMINAL_ID` in `~/.local/state/board/lead`.
 - **Track active work:** `board track <key> <todo|doing|waiting|blocked|done> "<summary>" [--attach <file>]...`
   upserts a workstream card in `#work` / **My Work** (auto-captures Herdr pane, repo, branch, and

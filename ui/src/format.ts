@@ -1,4 +1,3 @@
-import { marked } from 'marked'
 import type { BoardMessage } from './types'
 
 const BLOCK_FENCE = /\n*```json#[a-z0-9-]+@\d+\n[\s\S]*?\n```\s*/g
@@ -13,8 +12,6 @@ export function canonicalChannel(ch: string): string {
 	return CHANNEL_ALIASES[ch] ?? ch
 }
 
-marked.setOptions({ gfm: true, breaks: true })
-
 export function stripSchemaBlocks(text: string): string {
 	return (text ?? '').replace(BLOCK_FENCE, '\n').trim()
 }
@@ -28,12 +25,6 @@ export function mergeWithSchemaBlocks(body: string, originalText: string): strin
 	const blocks = extractSchemaBlocks(originalText)
 	const trimmed = body.trim()
 	return blocks ? `${trimmed}\n\n${blocks}` : trimmed
-}
-
-export function renderMarkdown(text: string): string {
-	const cleaned = stripSchemaBlocks(text)
-	const escaped = cleaned.replace(/</g, '&lt;').replace(/>/g, '&gt;')
-	return marked.parse(escaped, { async: false }) as string
 }
 
 export function titleOf(m: BoardMessage): string {

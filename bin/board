@@ -1,5 +1,5 @@
 #!/usr/bin/env -S node --no-warnings
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { execFileSync, spawn } from 'node:child_process'
 import { homedir, tmpdir } from 'node:os'
 import { basename, extname, join } from 'node:path'
@@ -21,6 +21,7 @@ const CLAIM_PROFILE = 'agent'
 
 const USAGE = `board status                                    pending approvals, active work, recent alerts, daemon + lead health
 board open [--vb]                               open or focus the board UI in Herdr Browser (--vb for stock inspector)
+board tui [mcp]                                 the board in this terminal: review, edit, approve (mcp: let an agent read it)
 board lead                                      register this Herdr pane as fallback lead for board events
 board track <key> <todo|doing|waiting|blocked|done> <summary> [--title <t>] [--ticket <id>] [--mr <ref>] [--url <u>] [--attach <f>]... [--as <p>]
 board queue issue <id> <text> [--action comment|issue|update|status_update] [--parent <id>] [--attach <f>]... [--as <p>]
@@ -535,6 +536,22 @@ function openInspector(useVb = false) {
 	console.log(`board UI opened in pane ${opened.pane} (${targetUrl})`)
 }
 
+function openTui(argv) {
+	const dir = new URL('../tui/', import.meta.url).pathname
+	const native = join(dir, 'dist/board-tui')
+	const sources = [
+		...readdirSync(dir).filter((f) => f.endsWith('.ts')).map((f) => join(dir, f)),
+		new URL('../ui/src/format.ts', import.meta.url).pathname,
+	]
+	// The native build (npm run build:tui) is used while it's newer than what it was built from.
+	const built = existsSync(native) ? statSync(native).mtimeMs : 0
+	const fresh = built > 0 && sources.every((f) => statSync(f).mtimeMs <= built)
+	if (!fresh && Number(process.versions.node.split('.')[0]) < 24) die(`board tui needs Node.js 24 or later (this is ${process.versions.node})`)
+	const [command, args] = fresh ? [native, argv] : [process.execPath, ['--no-warnings', join(dir, 'app.ts'), ...argv]]
+	const child = spawn(command, args, { stdio: 'inherit', env: { ...process.env, BOARD_UI_URL: UI_URL } })
+	child.on('exit', (code, signal) => process.exit(signal ? 1 : (code ?? 0)))
+}
+
 function registerLead() {
 	if (!process.env.HC_TERMINAL_ID) die('run board lead inside a Herdr pane')
 	mkdirSync(STATE, { recursive: true })
@@ -849,6 +866,7 @@ else if (cmd === 'selftest') selftest()
 else if (cmd === 'init-schemas') initSchemas()
 else if (cmd === 'status') showStatus()
 else if (cmd === 'open') openInspector(rest.includes('--vb'))
+else if (cmd === 'tui') openTui(rest)
 else if (cmd === 'lead') registerLead()
 else if (cmd === 'track') trackWork(rest)
 else if (cmd === 'queue') queue(rest)

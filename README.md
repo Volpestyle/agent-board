@@ -16,6 +16,7 @@ Agents stay free to code, test, verify, record demos, and prepare outward drafts
 - **Composable UI + native WebMCP (`@ui-sdk/react`)**:
   - Automatically registers `@ui-sdk` tools (`snapshot`, `query`, `act`) on `document.modelContext`, with `Approve` and `Cancel` guarded by `data-agent-confirm` so agents can never self-approve.
   - Exposes custom WebMCP tools: `board_current_focus` (so an agent knows what you're looking at without typing IDs), `board_present` (jump the UI to an item/issue or open inline draft mode), and `board_compose_view` (compose dynamic cross-channel views in the sidebar at runtime).
+- **In the browser or the terminal**: `board open` for the web UI, `board tui` for the same board in a terminal pane.
 - **Keyboard-first**: `h`/`l` pane focus, `j`/`k` navigate, `/` search, `e` edit draft, `a` approve, `x` cancel, `r` reply, `⌘K` command palette, `t` theme toggle.
 
 ## Quick start
@@ -53,6 +54,38 @@ Open `http://127.0.0.1:4101`.
 | `BOARD_UI_PORT` | `4101` | Port for the Agent Board web UI |
 | `BOARD_UI_URL` | `http://127.0.0.1:4101` | URL opened by `board open` |
 | `BOARD_ISSUE_URL_TEMPLATE` | _(empty)_ | Optional URL template for clickable issue links (e.g. `https://github.com/org/repo/issues/{id}` or `https://linear.app/team/issue/{id}`) |
+
+## Terminal UI
+
+`board tui` is the same board in your terminal, built on [`tui`](https://github.com/vercel-labs/tui): the views and channels, the list, and the selected item side by side, updating live. It talks to the UI server (`npm run server`), so it shows exactly what the web UI shows, and needs Node.js 24 or later.
+
+```sh
+board tui                # or: npm run tui
+npm run build:tui        # optional: compile a native binary to tui/dist/board-tui
+```
+
+`board tui` uses the native binary while it is newer than the sources it was built from, and runs the TypeScript on Node.js otherwise. The launcher is itself a Node.js script, so for the native start time (a few milliseconds to the first frame, against about 200 through the launcher) run `tui/dist/board-tui` directly, or link it onto your `PATH`. It reads `BOARD_UI_URL` like the rest.
+
+| Key | Action |
+| --- | --- |
+| `j` `k`, `h` `l` | Move in the focused pane, change pane |
+| `/`, `f` | Search the list, change the status filter |
+| `a`, `e`, `x` | Approve, edit, or cancel the selected draft |
+| `r` | Reply in the thread |
+| `d`, `u` | Mark a work item done, reopen |
+| `o`, `p`, `y` | Open a link or file, go to the agent's Herdr pane, copy the text |
+| `D`, `C` | Delete the item, clear every queued draft (both ask first) |
+| `?`, `q` | Show every key, quit |
+
+On a narrow terminal it shows two panes, or one, around whichever has the focus.
+
+`board tui mcp` is an MCP server for the board running in your terminal (`snapshot` and `act`), so an agent can see what you are looking at and move around in it. As in the web UI, an agent can never approve, cancel, delete, or clear: those steps are refused before they run, and a confirmation can only be answered by a person.
+
+```sh
+claude mcp add board-tui -- board tui mcp
+```
+
+Not in the terminal yet: uploading files to a reply, inline image and video previews (`o` opens them in the browser), and composed custom views.
 
 ## CLI usage
 
